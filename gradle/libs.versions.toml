@@ -1,0 +1,7 @@
+[versions]
+kotlin = "2.0.21"
+agp = "8.7.2"
+composeBom = "2024.10.01"
+
+[libraries]
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
