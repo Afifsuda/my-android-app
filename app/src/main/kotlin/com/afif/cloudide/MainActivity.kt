@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.DocumentsContract
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -20,6 +21,13 @@ import android.widget.Toast
 import org.json.JSONObject
 
 class MainActivity : Activity() {
+    companion object {
+        const val REQ_PICK_FOLDER = 1001
+        const val PREFS_NAME = "cloudide_prefs"
+        const val KEY_TREE_URI = "tree_uri"
+        val SKIP_DIRS = setOf(".git", "build", "node_modules", "target", ".dart_tool", ".gradle", "__pycache__", ".idea")
+    }
+
     private lateinit var webView: WebView
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -44,6 +52,49 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_FOLDER) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                try {
+                    contentResolver.takePersistableUriPermission(uri, flags)
+                } catch (_: SecurityException) {
+                    // Tetap lanjut jika provider tidak mengizinkan persist
+                }
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TREE_URI, uri.toString())
+                    .apply()
+                val name = extractFolderName(uri)
+                val payload = JSONObject()
+                    .put("uri", uri.toString())
+                    .put("name", name)
+                    .toString()
+                webView.post {
+                    webView.evaluateJavascript("window.__onAndroidFolderPicked && window.__onAndroidFolderPicked($payload);", null)
+                }
+            } else {
+                webView.post {
+                    webView.evaluateJavascript("window.__onAndroidFolderPicked && window.__onAndroidFolderPicked(null);", null)
+                }
+            }
+        }
+    }
+
+    fun extractFolderName(treeUri: Uri): String {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val afterColon = docId.substringAfter(':', docId)
+            val last = afterColon.trimEnd('/').substringAfterLast('/', afterColon)
+            if (last.isNotBlank()) last else "Folder"
+        } catch (_: Exception) {
+            "Folder"
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (this::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
@@ -53,7 +104,7 @@ class MainActivity : Activity() {
     }
 }
 
-class AndroidBridge(private val activity: Activity) {
+class AndroidBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun toast(message: String) {
@@ -98,6 +149,167 @@ class AndroidBridge(private val activity: Activity) {
         activity.runOnUiThread {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             activity.startActivity(intent)
+        }
+    }
+
+    @JavascriptInterface
+    fun pickFolder() {
+        activity.runOnUiThread {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                )
+            }
+            @Suppress("DEPRECATION")
+            activity.startActivityForResult(intent, MainActivity.REQ_PICK_FOLDER)
+        }
+    }
+
+    @JavascriptInterface
+    fun getSavedFolderInfo(): String {
+        val raw = activity.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(MainActivity.KEY_TREE_URI, null) ?: return ""
+        return try {
+            val uri = Uri.parse(raw)
+            JSONObject()
+                .put("uri", raw)
+                .put("name", activity.extractFolderName(uri))
+                .toString()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    @JavascriptInterface
+    fun hasFolderPermission(): Boolean {
+        val raw = activity.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(MainActivity.KEY_TREE_URI, null) ?: return false
+        return try {
+            val uri = Uri.parse(raw)
+            activity.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getSavedTreeUri(): Uri? {
+        val raw = activity.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(MainActivity.KEY_TREE_URI, null) ?: return null
+        return try { Uri.parse(raw) } catch (_: Exception) { null }
+    }
+
+    private fun findChild(treeUri: Uri, parentDocId: String, targetName: String): Pair<String, String>? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        activity.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val name = cursor.getString(1)
+                val mime = cursor.getString(2)
+                if (name == targetName) return Pair(id, mime)
+            }
+        }
+        return null
+    }
+
+    @JavascriptInterface
+    fun writeFile(relPath: String, content: String): Boolean {
+        val treeUri = getSavedTreeUri() ?: return false
+        return try {
+            val parts = relPath.split('/').filter { it.isNotBlank() }
+            if (parts.isEmpty()) return false
+            val fileName = parts.last()
+            val dirs = parts.dropLast(1)
+
+            var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            for (dir in dirs) {
+                val existing = findChild(treeUri, currentDocId, dir)
+                if (existing != null && existing.second == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    currentDocId = existing.first
+                } else {
+                    val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
+                    val created = DocumentsContract.createDocument(
+                        activity.contentResolver,
+                        parentUri,
+                        DocumentsContract.Document.MIME_TYPE_DIR,
+                        dir
+                    ) ?: return false
+                    currentDocId = DocumentsContract.getDocumentId(created)
+                }
+            }
+
+            val existingFile = findChild(treeUri, currentDocId, fileName)
+            val fileUri = if (existingFile != null && existingFile.second != DocumentsContract.Document.MIME_TYPE_DIR) {
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, existingFile.first)
+            } else {
+                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
+                val mime = when {
+                    fileName.endsWith(".html") -> "text/html"
+                    fileName.endsWith(".css") -> "text/css"
+                    fileName.endsWith(".js") -> "application/javascript"
+                    fileName.endsWith(".json") -> "application/json"
+                    fileName.endsWith(".xml") -> "text/xml"
+                    fileName.endsWith(".svg") -> "image/svg+xml"
+                    else -> "text/plain"
+                }
+                DocumentsContract.createDocument(activity.contentResolver, parentUri, mime, fileName) ?: return false
+            }
+
+            activity.contentResolver.openOutputStream(fileUri, "wt")?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun readFolderFiles(): String {
+        val treeUri = getSavedTreeUri() ?: return "{}"
+        val result = JSONObject()
+        fun walk(docId: String, prefix: String) {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+            )
+            activity.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val childId = cursor.getString(0)
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: ""
+                    val size = if (cursor.isNull(3)) 0L else cursor.getLong(3)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (name !in MainActivity.SKIP_DIRS) {
+                            walk(childId, if (prefix.isEmpty()) name else "$prefix/$name")
+                        }
+                    } else if (size <= 1_000_000L && !name.endsWith(".png") && !name.endsWith(".jpg") && !name.endsWith(".apk")) {
+                        val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                        try {
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                            activity.contentResolver.openInputStream(docUri)?.use { input ->
+                                result.put(rel, input.bufferedReader(Charsets.UTF_8).readText())
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+        return try {
+            walk(DocumentsContract.getTreeDocumentId(treeUri), "")
+            result.toString()
+        } catch (_: Exception) {
+            "{}"
         }
     }
 }
