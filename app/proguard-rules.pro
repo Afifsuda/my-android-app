@@ -1,2 +1,5 @@
-# Add project specific ProGuard rules here.
--keepattributes SourceFile,LineNumberTable
+# Pertahankan method JNI agar tidak dihapus/diacak oleh R8 saat release build
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+-keep class com.example.rustapp.MainActivity { *; }
