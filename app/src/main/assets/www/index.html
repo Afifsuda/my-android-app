@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fullscreen Code Editor</title>
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter (UI) & JetBrains Mono (Code) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Inter"', 'ui-sans-serif', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: [
+              '"JetBrains Mono"',
+              '"Fira Code"',
+              'ui-monospace',
+              'SFMono-Regular',
+              'Menlo',
+              'Monaco',
+              'Consolas',
+              'monospace',
+            ],
+          },
+          colors: {
+            editor: {
+              bg: '#ffffff',
+              gutter: '#f8fafc',
+              border: '#e2e8f0',
+              text: '#1e293b',
+              muted: '#94a3b8',
+            },
+          },
+        },
+      },
+    };
+  </script>
+
+  <!-- Highlight.js CDN (tema light GitHub + common languages: Kotlin, XML, YAML, TOML/INI, Rust, Java, JS, JSON, dll.) -->
+  <link id="hljs-theme" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github.min.css" />
+  <script>
+    if (localStorage.getItem("ide_theme_v1") === "dark") {
+      document.documentElement.classList.add("dark");
+      document.getElementById("hljs-theme").href = "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github-dark-dimmed.min.css";
+    }
+  </script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/languages/dart.min.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="h-screen w-screen overflow-hidden bg-white dark:bg-[#22272e] text-slate-800 dark:text-[#adbac7] m-0 p-0">
+
+  <!-- Top Smooth Fade Gradient Overlay (fixed, no blur, no bottom border) -->
+  <header class="fixed top-0 left-0 right-0 h-20 bg-gradient-to-b from-white via-white/80 to-transparent dark:from-[#22272e] dark:via-[#22272e]/80 dark:to-transparent pointer-events-none z-40"></header>
+
+  <!-- Floating Header: Tombol Circular '=' & Daftar Tab dengan Shadow -->
+  <div class="fixed top-3 left-3 right-3 z-50 flex items-center gap-2 pointer-events-none">
+    <!-- Floating Circular '=' Button di Pojok Kiri Atas -->
+    <button
+      id="menu-btn"
+      type="button"
+      aria-label="Menu"
+      class="pointer-events-auto flex-none w-10 h-10 rounded-full bg-white dark:bg-[#2d333b] border border-slate-200 dark:border-[#444c56] shadow-lg shadow-slate-300/60 dark:shadow-black/30 flex items-center justify-center text-slate-700 dark:text-[#adbac7] hover:bg-slate-50 dark:hover:bg-[#373e47] hover:shadow-xl active:scale-95 transition text-lg leading-none font-mono"
+    >=</button>
+
+    <!-- Floating Tab Bar -->
+    <div class="pointer-events-auto flex items-center gap-1 min-w-0 max-w-full bg-white dark:bg-[#2d333b] border border-slate-200 dark:border-[#444c56] rounded-full p-1 shadow-lg shadow-slate-300/60 dark:shadow-black/30 overflow-hidden">
+      <div id="tab-list" class="flex items-center gap-1 overflow-x-auto no-scrollbar tab-fade-mask px-3">
+        <!-- Tab di-render lewat JS -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Vertical File Explorer (Project Android Kotlin) -->
+  <aside
+    id="file-explorer"
+    aria-label="Project File Tree"
+    class="fixed top-16 left-3 bottom-20 z-40 w-64 bg-white dark:bg-[#2d333b] border border-slate-200 dark:border-[#444c56] rounded-2xl shadow-lg shadow-slate-300/60 dark:shadow-black/30 flex flex-col overflow-hidden transform -translate-x-[calc(100%+1.5rem)] opacity-0 pointer-events-none transition-all duration-300 ease-out"
+  >
+    <div class="flex-none px-3 py-2 border-b border-slate-100 dark:border-[#373e47] flex items-center justify-between gap-2">
+      <div class="flex items-center gap-1.5 min-w-0">
+        <span id="project-name-label" class="font-sans text-xs font-bold tracking-wide text-slate-800 dark:text-[#cdd9e5] uppercase truncate">MyAndroidApp</span>
+        <button id="project-badge-btn" type="button" title="Ganti Template Project" class="flex-none font-sans text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-500/30 hover:opacity-80 active:scale-95 transition">Kotlin</button>
+      </div>
+      <!-- Tombol Tambah File & Folder di Root -->
+      <div class="flex-none flex items-center gap-0.5">
+        <button id="theme-toggle-btn" type="button" title="Toggle Dark Mode" aria-label="Toggle Dark Mode" class="w-6 h-6 rounded-md flex items-center justify-center text-slate-500 dark:text-[#768390] hover:bg-slate-100 dark:hover:bg-[#373e47] hover:text-slate-800 dark:hover:text-amber-400 active:scale-95 transition">
+          <svg id="theme-icon-moon" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg id="theme-icon-sun" class="w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+        <button id="github-settings-btn" type="button" title="Pengaturan GitHub" class="w-6 h-6 rounded-md flex items-center justify-center text-slate-500 dark:text-[#768390] hover:bg-slate-100 dark:hover:bg-[#373e47] hover:text-slate-800 dark:hover:text-slate-100 active:scale-95 transition">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        </button>
+        <button id="new-root-file-btn" type="button" title="File Baru di Root" class="w-6 h-6 rounded-md flex items-center justify-center text-slate-500 dark:text-[#768390] hover:bg-slate-100 dark:hover:bg-[#373e47] hover:text-blue-600 dark:hover:text-blue-400 active:scale-95 transition">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
+        </button>
+        <button id="new-root-folder-btn" type="button" title="Folder Baru di Root" class="w-6 h-6 rounded-md flex items-center justify-center text-slate-500 dark:text-[#768390] hover:bg-slate-100 dark:hover:bg-[#373e47] hover:text-amber-600 dark:hover:text-amber-400 active:scale-95 transition">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Container Tree Dinamis -->
+    <div id="file-tree" class="flex-1 overflow-y-auto overflow-x-auto no-scrollbar p-2 font-sans text-[12.5px] text-slate-600 dark:text-[#909dab] space-y-0.5 select-none">
+      <!-- Struktur folder & file di-render lewat JS -->
+    </div>
+  </aside>
+
+  <!-- Main Editor Scroll Container -->
+  <main id="scroll-container" class="w-full h-full overflow-auto bg-white dark:bg-[#22272e]">
+    <div class="inline-flex min-h-full min-w-full pt-16 pb-20">
+      <!-- Gutter Nomor Baris -->
+      <pre
+        id="line-numbers"
+        aria-hidden="true"
+        class="editor-metrics flex-none select-none text-right pr-3 pl-3 pt-0 pb-20 text-slate-400 dark:text-[#636e7b] bg-white dark:bg-[#22272e] border-r border-slate-100 dark:border-[#373e47] m-0"
+      >1</pre>
+
+      <!-- Area Penulisan Kode + Layer Syntax Highlight -->
+      <div class="relative flex-none">
+        <pre
+          id="highlight-layer"
+          aria-hidden="true"
+          class="hljs editor-metrics pointer-events-none select-none absolute inset-0 m-0 border-0 whitespace-pre overflow-hidden"
+        ></pre>
+        <textarea
+          id="editor"
+          spellcheck="false"
+          autocapitalize="off"
+          autocomplete="off"
+          autocorrect="off"
+          wrap="off"
+          placeholder="// Mulai menulis kode di sini..."
+          class="editor-metrics relative block bg-transparent placeholder:text-slate-400 pl-3 pr-10 pt-0 pb-20 resize-none overflow-hidden border-0 m-0"
+        ></textarea>
+      </div>
+    </div>
+  </main>
+
+  <!-- Floating Bottom Search Capsule (muncul saat tombol Search diketuk) -->
+  <div
+    id="search-capsule"
+    aria-label="Search Bar"
+    class="fixed bottom-[4.5rem] left-1/2 -translate-x-1/2 z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white dark:bg-[#2d333b] border border-slate-200 dark:border-[#444c56] rounded-full pl-3.5 pr-1.5 py-1 shadow-lg shadow-slate-300/60 dark:shadow-black/30 flex items-center gap-1 transition-all duration-200 ease-out opacity-0 translate-y-2 pointer-events-none"
+  >
+    <!-- Ikon & Input Search -->
+    <svg class="w-4 h-4 text-slate-400 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7"></circle>
+      <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+    </svg>
+    <input
+      id="search-input"
+      type="text"
+      placeholder="Cari..."
+      class="flex-1 min-w-0 bg-transparent text-xs font-sans text-slate-800 dark:text-[#cdd9e5] placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none px-1.5"
+    />
+
+    <!-- Info jumlah hasil -->
+    <span id="search-count" class="flex-none font-sans text-[11px] font-medium text-slate-400 pr-1 select-none"></span>
+
+    <!-- Tombol Atas (↑), Bawah (↓), dan Tutup (×) berdampingan -->
+    <button
+      id="search-prev-btn"
+      type="button"
+      title="Sebelumnya"
+      aria-label="Previous Match"
+      class="flex-none w-7 h-7 rounded-full flex items-center justify-center text-slate-600 dark:text-[#909dab] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition"
+    >
+      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="19" x2="12" y2="5"></line>
+        <polyline points="5 12 12 5 19 12"></polyline>
+      </svg>
+    </button>
+    <button
+      id="search-next-btn"
+      type="button"
+      title="Berikutnya"
+      aria-label="Next Match"
+      class="flex-none w-7 h-7 rounded-full flex items-center justify-center text-slate-600 dark:text-[#909dab] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition"
+    >
+      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="5" x2="12" y2="19"></line>
+        <polyline points="19 12 12 19 5 12"></polyline>
+      </svg>
+    </button>
+    <button
+      id="search-close-btn"
+      type="button"
+      title="Tutup Search"
+      aria-label="Close Search"
+      class="flex-none w-7 h-7 rounded-full flex items-center justify-center text-slate-500 dark:text-[#768390] hover:bg-slate-100 dark:hover:bg-[#373e47] hover:text-slate-800 dark:hover:text-slate-100 active:scale-95 transition"
+    >
+      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </button>
+  </div>
+
+  <!-- Floating Bottom Capsule Toolbar (Solid & Shadow) -->
+  <nav
+    aria-label="Editor Toolbar"
+    class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-[#2d333b] border border-slate-200 dark:border-[#444c56] rounded-full px-1.5 py-1 sm:px-2 sm:py-1.5 shadow-lg shadow-slate-300/60 dark:shadow-black/30 overflow-hidden"
+  >
+    <div class="flex items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar">
+      <!-- Clipboard / Paste -->
+      <button id="paste-btn" type="button" title="Select All & Paste" aria-label="Paste" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-[#adbac7] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="4" width="12" height="16" rx="2"></rect>
+          <path d="M9 4.5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 4.5V6H9V4.5z"></path>
+          <line x1="9" y1="10" x2="15" y2="10"></line>
+          <line x1="9" y1="13" x2="15" y2="13"></line>
+          <line x1="9" y1="16" x2="13" y2="16"></line>
+        </svg>
+      </button>
+
+      <!-- Undo -->
+      <button id="undo-btn" type="button" title="Undo" aria-label="Undo" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-400 dark:text-[#636e7b] hover:bg-slate-100 dark:hover:bg-[#373e47] hover:text-slate-700 dark:hover:text-slate-200 active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 14L4 9l5-5"></path>
+          <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
+        </svg>
+      </button>
+
+      <!-- Redo -->
+      <button id="redo-btn" type="button" title="Redo" aria-label="Redo" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-400 dark:text-[#636e7b] hover:bg-slate-100 dark:hover:bg-[#373e47] hover:text-slate-700 dark:hover:text-slate-200 active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M15 14l5-5-5-5"></path>
+          <path d="M4 20v-7a4 4 0 0 1 4-4h12"></path>
+        </svg>
+      </button>
+
+      <!-- Search -->
+      <button id="search-btn" type="button" title="Search" aria-label="Search" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-[#adbac7] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+        </svg>
+      </button>
+
+      <!-- Left Arrow -->
+      <button id="move-left-btn" type="button" title="Move Left" aria-label="Move Left" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-[#adbac7] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="19" y1="12" x2="5" y2="12"></line>
+          <polyline points="12 19 5 12 12 5"></polyline>
+        </svg>
+      </button>
+
+      <!-- Right Arrow -->
+      <button id="move-right-btn" type="button" title="Move Right" aria-label="Move Right" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-[#adbac7] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+          <polyline points="12 5 19 12 12 19"></polyline>
+        </svg>
+      </button>
+
+      <!-- Save -->
+      <button id="save-btn" type="button" title="Save (Ctrl+S)" aria-label="Save" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-[#adbac7] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+          <polyline points="17 21 17 13 7 13 7 21"></polyline>
+          <polyline points="7 3 7 8 15 8"></polyline>
+        </svg>
+      </button>
+
+      <!-- Live Preview (khusus template Web) -->
+      <button id="web-preview-btn" type="button" title="Live Preview Web" aria-label="Live Preview Web" class="hidden flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full items-center justify-center text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="5 3 19 12 5 21 5 3"></polygon>
+        </svg>
+      </button>
+
+      <!-- Play / Run -->
+      <button id="run-btn" type="button" title="Build APK di GitHub Actions" aria-label="Run" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-[#adbac7] hover:bg-slate-100 dark:hover:bg-[#373e47] hover:text-emerald-600 dark:hover:text-emerald-400 active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="currentColor">
+          <polygon points="6 4 20 12 6 20 6 4"></polygon>
+        </svg>
+      </button>
+
+      <!-- Close -->
+      <button id="close-tab-btn" type="button" title="Close Tab" aria-label="Close" class="flex-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-[#adbac7] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">
+        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Floating GitHub Build Progress Console -->
+  <div
+    id="build-panel"
+    class="fixed bottom-[4.5rem] left-1/2 -translate-x-1/2 z-50 w-[min(26rem,calc(100vw-1.5rem))] max-h-[55vh] bg-white dark:bg-[#2d333b] border border-slate-200 dark:border-[#444c56] rounded-2xl shadow-xl shadow-slate-300/70 dark:shadow-black/35 flex flex-col overflow-hidden transition-all duration-200 opacity-0 translate-y-3 pointer-events-none"
+  >
+    <div class="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-[#373e47] bg-slate-50/80 dark:bg-[#22272e]/80">
+      <div class="flex items-center gap-2 min-w-0">
+        <span id="build-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-400 flex-none"></span>
+        <span id="build-title" class="font-sans text-xs font-semibold text-slate-800 dark:text-[#cdd9e5] truncate">GitHub Actions Build</span>
+      </div>
+      <div class="flex items-center gap-1 flex-none">
+        <a id="build-artifact-link" href="#" target="_blank" rel="noopener" class="hidden px-2 py-0.5 rounded-full bg-emerald-600 text-white font-sans text-[11px] font-medium hover:bg-emerald-700 transition">Buka Build</a>
+        <button id="build-copy-error-btn" type="button" class="hidden px-2 py-0.5 rounded-full bg-rose-600 text-white font-sans text-[11px] font-medium hover:bg-rose-700 transition">Copy Error</button>
+        <button id="build-panel-close-btn" type="button" class="w-6 h-6 rounded-full flex items-center justify-center text-slate-500 dark:text-[#768390] hover:bg-slate-200 dark:hover:bg-[#373e47] text-sm leading-none">&times;</button>
+      </div>
+    </div>
+    <pre id="build-log" class="flex-1 overflow-auto p-3 m-0 font-mono text-[11px] leading-relaxed text-slate-700 dark:text-[#909dab] bg-white dark:bg-[#22272e] whitespace-pre-wrap break-words"></pre>
+  </div>
+
+  <!-- Modal Pengaturan GitHub (Owner, Repo, Branch, PAT) -->
+  <div id="github-modal" class="fixed inset-0 z-[60] bg-slate-900/30 flex items-center justify-center p-4 hidden">
+    <div class="w-full max-w-sm bg-white dark:bg-[#2d333b] border border-slate-200 dark:border-[#444c56] rounded-2xl shadow-xl p-4 space-y-3 font-sans">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold text-slate-800 dark:text-[#cdd9e5]">Pengaturan GitHub Actions</h2>
+        <button id="github-modal-close-btn" type="button" class="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 dark:text-[#768390] hover:bg-slate-100 dark:hover:bg-[#373e47] text-lg leading-none">&times;</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <label class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+          Username
+          <input id="gh-owner-input" type="text" class="mt-1 w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-[#444c56] bg-white dark:bg-[#22272e] text-slate-800 dark:text-[#cdd9e5] focus:border-blue-500 outline-none" value="Afifsuda" />
+        </label>
+        <label class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+          Nama Repo
+          <input id="gh-repo-input" type="text" class="mt-1 w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-[#444c56] bg-white dark:bg-[#22272e] text-slate-800 dark:text-[#cdd9e5] focus:border-blue-500 outline-none" value="my-android-app" />
+        </label>
+      </div>
+      <label class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+        Branch <span class="text-[10px] font-normal text-slate-400">(diatur saat buat projek)</span>
+        <input id="gh-branch-input" type="text" readonly class="mt-1 w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-[#444c56] bg-slate-100 dark:bg-[#22272e]/70 text-slate-500 dark:text-[#909dab] cursor-not-allowed outline-none" value="main" />
+      </label>
+      <div class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+        Personal Access Token (PAT)
+        <div class="mt-1 flex items-center gap-1">
+          <input id="gh-token-input" type="password" placeholder="ghp_xxxxxxxxxxxx" class="min-w-0 flex-1 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-[#444c56] bg-white dark:bg-[#22272e] text-slate-800 dark:text-[#cdd9e5] focus:border-blue-500 outline-none" />
+          <button id="gh-token-toggle-btn" type="button" title="Tampilkan/Sembunyikan PAT" aria-label="Tampilkan PAT" class="flex-none px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#444c56] bg-slate-100 dark:bg-[#373e47] text-slate-600 dark:text-[#cdd9e5] text-[10px] font-medium hover:bg-slate-200 dark:hover:bg-[#444c56] transition-colors">Lihat</button>
+          <button id="gh-token-copy-btn" type="button" title="Salin PAT" aria-label="Salin PAT" class="flex-none px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#444c56] bg-slate-100 dark:bg-[#373e47] text-slate-600 dark:text-[#cdd9e5] text-[10px] font-medium hover:bg-slate-200 dark:hover:bg-[#444c56] transition-colors">Salin</button>
+        </div>
+        <span class="block mt-1 text-[10px] text-slate-400">Tersimpan lokal di browser (localStorage), tidak dikirim ke mana pun selain api.github.com.</span>
+      </div>
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <div class="flex items-center gap-1.5">
+          <button id="gh-pull-btn" type="button" title="Tarik file terbaru dari branch GitHub" class="px-3 py-1.5 rounded-full border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] text-slate-700 dark:text-[#cdd9e5] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">Pull</button>
+          <button id="gh-commits-btn" type="button" title="Lihat riwayat commit terbaru" class="px-3 py-1.5 rounded-full border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] text-slate-700 dark:text-[#cdd9e5] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">Commit</button>
+        </div>
+        <button id="gh-save-config-btn" type="button" class="px-3.5 py-1.5 rounded-full bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 active:scale-95 transition">Simpan</button>
+      </div>
+      <div class="pt-1 flex justify-center">
+        <button id="reset-template-btn" type="button" class="text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline active:scale-95 transition">Reset ke Template Bawaan</button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- Floating Modal: Live Preview khusus Template Web -->
+  <div id="web-preview-modal" class="hidden fixed inset-0 z-[75] bg-slate-900/50 dark:bg-black/65 flex items-center justify-center p-3">
+    <div class="w-full max-w-2xl h-[82vh] bg-white dark:bg-[#2d333b] border border-slate-200 dark:border-[#444c56] rounded-2xl shadow-xl flex flex-col overflow-hidden font-sans">
+      <div class="flex-none px-3.5 py-2 border-b border-slate-200 dark:border-[#444c56] flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-2 h-2 rounded-full bg-emerald-500 flex-none"></span>
+          <span class="text-xs font-bold text-slate-800 dark:text-[#cdd9e5] truncate">Live Preview &mdash; Web</span>
+        </div>
+        <div class="flex items-center gap-1">
+          <button id="web-preview-refresh-btn" type="button" title="Refresh Preview" aria-label="Refresh Preview" class="w-7 h-7 rounded-full flex items-center justify-center text-slate-600 dark:text-[#adbac7] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+          </button>
+          <button id="web-preview-close-btn" type="button" title="Tutup Preview" aria-label="Tutup Preview" class="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 dark:text-[#768390] hover:bg-slate-100 dark:hover:bg-[#373e47] text-lg leading-none">&times;</button>
+        </div>
+      </div>
+      <iframe id="web-preview-iframe" title="Web Live Preview" sandbox="allow-scripts allow-forms allow-modals" class="flex-1 w-full bg-white border-0"></iframe>
+    </div>
+  </div>
+
+  <!-- Full-Screen Gradient Start & Project Setup (Home -> Buka / Pilih Template -> Konfigurasi) -->
+  <div id="project-picker" class="fixed inset-0 z-[70] bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 dark:from-[#1c2128] dark:via-[#22272e] dark:to-[#182232] flex items-center justify-center p-4 overflow-y-auto">
+    <div class="w-full max-w-md bg-white dark:bg-[#2d333b] border border-slate-200/90 dark:border-[#444c56] rounded-2xl shadow-md p-3.5 sm:p-4 space-y-2.5 font-sans">
+      <!-- Step 0: Home (Buat Projek / Buka Projek) -->
+      <div id="picker-step-home" class="space-y-3">
+        <div class="text-center space-y-0.5">
+          <h2 class="text-sm font-bold text-slate-800 dark:text-[#cdd9e5]">Mulai</h2>
+          <p class="text-[11px] text-slate-500 dark:text-[#768390]">Pilih buat baru atau lanjutkan projek tersimpan</p>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button id="home-new-project-btn" type="button" class="flex items-center gap-2.5 w-full px-3 py-2.5 rounded-xl border border-blue-200 dark:border-blue-500/35 bg-blue-50/70 dark:bg-blue-500/15 hover:bg-blue-100/70 dark:hover:bg-blue-500/25 text-left transition-colors">
+            <span class="w-9 h-9 rounded-full bg-blue-600 text-white flex items-center justify-center flex-none">
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            </span>
+            <span class="min-w-0">
+              <span class="block text-xs font-bold text-slate-800 dark:text-[#cdd9e5]">Buat Projek</span>
+              <span class="block text-[10px] text-slate-500 dark:text-[#909dab]">Kotlin, Flutter, Rust, atau Web</span>
+            </span>
+          </button>
+          <button id="home-open-project-btn" type="button" class="flex items-center justify-between gap-2 w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] hover:border-slate-300 dark:hover:border-[#545d68] hover:bg-slate-100 dark:hover:bg-[#373e47] text-left transition-colors">
+            <span class="flex items-center gap-3 min-w-0">
+              <span class="w-9 h-9 rounded-full bg-slate-200 dark:bg-[#373e47] text-slate-700 dark:text-[#cdd9e5] flex items-center justify-center flex-none">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+              </span>
+              <span class="min-w-0">
+                <span class="block text-xs font-bold text-slate-800 dark:text-[#cdd9e5]">Buka Projek</span>
+                <span class="block text-[10px] text-slate-500 dark:text-[#909dab]">Lanjutkan projek tersimpan</span>
+              </span>
+            </span>
+            <span id="home-project-count" class="flex-none text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-slate-200 dark:bg-[#373e47] text-slate-600 dark:text-[#adbac7]">0</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Step Open: Daftar Projek Tersimpan -->
+      <div id="picker-step-open" class="hidden space-y-2.5">
+        <div class="flex items-center gap-2">
+          <button id="open-back-btn" type="button" title="Kembali" aria-label="Kembali" class="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 dark:text-[#909dab] hover:bg-slate-100 dark:hover:bg-[#373e47] transition-colors">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          </button>
+          <h2 class="text-sm font-bold text-slate-800 dark:text-[#cdd9e5] truncate">Buka Projek</h2>
+        </div>
+        <div id="open-project-list" class="max-h-56 overflow-y-auto space-y-1.5 pr-0.5"></div>
+      </div>
+
+      <!-- Step 1: Pilih Template -->
+      <div id="picker-step-templates" class="hidden space-y-3">
+        <div class="flex items-center gap-2">
+          <button id="tpl-back-btn" type="button" title="Kembali" aria-label="Kembali" class="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 dark:text-[#909dab] hover:bg-slate-100 dark:hover:bg-[#373e47] transition-colors">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          </button>
+          <div class="min-w-0">
+            <h2 class="text-sm font-bold text-slate-800 dark:text-[#cdd9e5] truncate">Pilih Template</h2>
+            <p class="text-[10px] text-slate-500 dark:text-[#768390] truncate">Lanjut isi nama aplikasi, paket &amp; minimum SDK</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <button id="pick-kotlin-btn" type="button" class="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-xl border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-blue-500/15 transition-colors">
+            <img src="icons/kotlin.png" alt="Kotlin" class="w-9 h-9 object-contain" />
+            <span class="text-xs font-semibold text-slate-800 dark:text-[#cdd9e5]">Umum</span>
+            <span class="text-[10px] text-slate-500 dark:text-[#768390]">main</span>
+          </button>
+          <button id="pick-flutter-btn" type="button" class="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-xl border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] hover:border-sky-500 hover:bg-sky-50 dark:hover:bg-sky-500/15 transition-colors">
+            <img src="icons/flutter.svg" alt="Flutter" class="w-9 h-9 object-contain" />
+            <span class="text-xs font-semibold text-slate-800 dark:text-[#cdd9e5]">Flutter</span>
+            <span class="text-[10px] text-slate-500 dark:text-[#768390]">flutter</span>
+          </button>
+          <button id="pick-rust-btn" type="button" class="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-xl border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] hover:border-orange-500 hover:bg-orange-50 dark:hover:bg-orange-500/15 transition-colors">
+            <img src="icons/rust.svg" alt="Rust" class="w-9 h-9 object-contain dark:invert" />
+            <span class="text-xs font-semibold text-slate-800 dark:text-[#cdd9e5]">Rust</span>
+            <span class="text-[10px] text-slate-500 dark:text-[#768390]">rust</span>
+          </button>
+          <button id="pick-web-btn" type="button" class="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-xl border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition-colors">
+            <img src="icons/html5.png" alt="Web" class="w-9 h-9 object-contain" />
+            <span class="text-xs font-semibold text-slate-800 dark:text-[#cdd9e5]">Web</span>
+            <span class="text-[10px] text-slate-500 dark:text-[#768390]">web</span>
+          </button>
+        </div>
+
+      </div>
+
+      <!-- Step 2: Konfigurasi Project -->
+      <div id="picker-step-config" class="hidden space-y-2.5">
+        <div class="flex items-center gap-2">
+          <button id="cfg-back-btn" type="button" title="Kembali" aria-label="Kembali" class="w-7 h-7 rounded-full flex items-center justify-center text-slate-500 dark:text-[#909dab] hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          </button>
+          <h2 id="cfg-title" class="text-sm font-bold text-slate-800 dark:text-[#cdd9e5] truncate">Konfigurasi Project</h2>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <label class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+            Nama Aplikasi
+            <input id="cfg-app-name" type="text" placeholder="MyAndroidApp" class="mt-1 w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-[#444c56] bg-white dark:bg-[#22272e] text-slate-800 dark:text-[#cdd9e5] focus:border-blue-500 outline-none" />
+          </label>
+          <label class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+            Nama Paket
+            <input id="cfg-package-name" type="text" placeholder="com.example.myapp" class="mt-1 w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-[#444c56] bg-white dark:bg-[#22272e] text-slate-800 dark:text-[#cdd9e5] focus:border-blue-500 outline-none" />
+          </label>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <div class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+            Lokasi Project
+            <div class="mt-1 flex items-center gap-1">
+              <input id="cfg-project-location" type="text" placeholder="Pilih atau ketik folder" class="min-w-0 flex-1 px-2 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] text-slate-700 dark:text-[#cdd9e5] outline-none truncate" />
+              <button id="cfg-pick-location-btn" type="button" title="Pilih Folder" aria-label="Pilih Folder" class="flex-none px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#444c56] bg-slate-100 dark:bg-[#373e47] text-slate-700 dark:text-[#cdd9e5] text-[11px] font-semibold hover:bg-slate-200 dark:hover:bg-[#444c56] transition-colors">Pilih</button>
+              <input id="cfg-location-fallback-input" type="file" webkitdirectory directory multiple class="hidden" />
+            </div>
+          </div>
+          <label class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+            Branch GitHub
+            <input id="cfg-branch-name" type="text" placeholder="main" class="mt-1 w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-[#444c56] bg-white dark:bg-[#22272e] text-slate-800 dark:text-[#cdd9e5] focus:border-blue-500 outline-none" />
+          </label>
+        </div>
+
+        <label class="block text-[11px] font-medium text-slate-600 dark:text-[#909dab]">
+          Minimum SDK
+          <select id="cfg-min-sdk" class="mt-1 w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-[#444c56] bg-white dark:bg-[#22272e] text-slate-800 dark:text-[#cdd9e5] focus:border-blue-500 outline-none">
+            <option value="24">Android 7.0 (API 24)</option>
+            <option value="26">Android 8.0 (API 26)</option>
+            <option value="28">Android 9.0 (API 28)</option>
+            <option value="29">Android 10 (API 29)</option>
+            <option value="30" selected>Android 11 (API 30) &mdash; Default</option>
+            <option value="31">Android 12 (API 31)</option>
+            <option value="33">Android 13 (API 33)</option>
+            <option value="34">Android 14 (API 34)</option>
+          </select>
+        </label>
+
+        <p id="cfg-error" class="hidden text-[11px] text-rose-600 dark:text-rose-400"></p>
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button id="cfg-open-saved-btn" type="button" class="hidden px-3 py-1.5 rounded-full border border-slate-200 dark:border-[#444c56] bg-slate-50 dark:bg-[#22272e] text-slate-700 dark:text-[#cdd9e5] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#373e47] active:scale-95 transition">Buka Tersimpan</button>
+          <button id="cfg-apply-btn" type="button" class="px-3.5 py-1.5 rounded-full bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 active:scale-95 transition">Buat Project</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modular JavaScript (urut sesuai dependensi) -->
+  <script src="templates/kotlin.js"></script>
+  <script src="templates/flutter.js"></script>
+  <script src="templates/rust.js"></script>
+  <script src="templates/web.js"></script>
+  <script src="templates.js"></script>
+  <script src="editor.js"></script>
+  <script src="explorer.js"></script>
+  <script src="github.js"></script>
+</body>
+</html>
