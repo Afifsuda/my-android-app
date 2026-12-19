@@ -1,0 +1,8 @@
+[package]
+name = "my_linux_web"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tao = "0.30"
+wry = "0.47"
