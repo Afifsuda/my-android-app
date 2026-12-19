@@ -34,14 +34,14 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
           fi
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --build-cache --no-daemon
+      - name: Build Release APK (arm64)
+        run: gradle assembleRelease --build-cache --no-daemon
 
       - name: Upload APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Debug APK #${{ github.run_number }}
+          name: Release APK #${{ github.run_number }}
           make_latest: true
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true
