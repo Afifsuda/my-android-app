@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Flutter APK
 
 on:
   workflow_dispatch:
@@ -19,11 +19,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
-          gradle-version: '8.9'
-          cache-read-only: false
+          channel: 'stable'
+          cache: true
 
       - name: Restore Debug Keystore
         env:
@@ -34,14 +34,17 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
           fi
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --build-cache --no-daemon
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Build Debug APK (arm64)
+        run: flutter build apk --debug --target-platform android-arm64
 
       - name: Upload APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Debug APK #${{ github.run_number }}
+          tag_name: flutter-build-${{ github.run_number }}
+          name: Flutter Debug APK #${{ github.run_number }}
           make_latest: true
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: build/app/outputs/flutter-apk/app-debug.apk
           generate_release_notes: true
