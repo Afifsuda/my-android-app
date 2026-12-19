@@ -34,6 +34,9 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
           fi
 
+      - name: Clean Leftover Compose Sources
+        run: rm -rf app/src/main/kotlin/com/example/app
+
       - name: Build Release APK (arm64)
         run: gradle assembleRelease --build-cache --no-daemon
 
