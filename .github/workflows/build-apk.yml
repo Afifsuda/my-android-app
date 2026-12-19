@@ -47,6 +47,9 @@ jobs:
             rm -f app/src/main/assets/www/icons/html5.png.b64
           fi
 
+      - name: Clean Leftover Compose Sources
+        run: rm -rf app/src/main/kotlin/com/example/app
+
       - name: Build Release APK (arm64)
         run: gradle assembleRelease --build-cache --no-daemon
 
