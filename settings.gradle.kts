@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MyAndroidApp"
+rootProject.name = "MyWebApp"
 include(":app")
