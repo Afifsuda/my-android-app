@@ -285,7 +285,9 @@ async function startGithubBuild() {
           appendBuildLog(`💾 ${savedCount} file projek disimpan ke folder "${activeDirHandle.name}".`);
         }
         // 2. Baca ulang isi folder asli supaya file baru yang ditambahkan dari luar ikut tersinkron & di-push
-        const disk = await readAllFilesFromDirHandle(activeDirHandle);
+        const disk = activeDirHandle.isAndroidBridge && window.AndroidBridge && typeof window.AndroidBridge.readFolderFiles === 'function'
+          ? JSON.parse(window.AndroidBridge.readFolderFiles() || '{}')
+          : await readAllFilesFromDirHandle(activeDirHandle);
         let addedFromDisk = 0;
         for (const [k, v] of Object.entries(disk.files)) {
           if (!(k in projectFiles)) {
