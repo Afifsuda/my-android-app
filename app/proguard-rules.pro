@@ -1,2 +1,5 @@
-# Add project specific ProGuard rules here.
--keepattributes SourceFile,LineNumberTable
+# ProGuard rules untuk WebView APK
+-keepattributes *Annotation*
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
