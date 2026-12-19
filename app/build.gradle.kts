@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.webapp"
+    namespace = "com.example.tes"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.webapp"
+        applicationId = "com.example.tes"
         minSdk = 30
         targetSdk = 35
         versionCode = 1
