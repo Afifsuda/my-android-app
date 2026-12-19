@@ -49,14 +49,14 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      - name: Build Debug APK (arm64)
-        run: flutter build apk --debug --target-platform android-arm64
+      - name: Build Release APK (arm64)
+        run: flutter build apk --release --target-platform android-arm64
 
       - name: Upload APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: flutter-build-${{ github.run_number }}
-          name: Flutter Debug APK #${{ github.run_number }}
+          name: Flutter Release APK #${{ github.run_number }}
           make_latest: true
-          files: build/app/outputs/flutter-apk/app-debug.apk
+          files: build/app/outputs/flutter-apk/app-release.apk
           generate_release_notes: true
