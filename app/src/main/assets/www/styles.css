@@ -1,0 +1,139 @@
+/* Reset dasar agar benar-benar full viewport tanpa scrollbar ganda */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-color: #ffffff;
+  color: #1e293b;
+}
+
+/* Sinkronisasi metrik font & line-height antara gutter dan textarea */
+.editor-metrics {
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  line-height: 22px;
+  letter-spacing: 0px;
+  tab-size: 2;
+}
+
+/* Light scrollbar yang minimalis */
+#scroll-container::-webkit-scrollbar,
+#editor::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+#scroll-container::-webkit-scrollbar-track,
+#editor::-webkit-scrollbar-track {
+  background: #f8fafc;
+}
+
+#scroll-container::-webkit-scrollbar-thumb,
+#editor::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 5px;
+  border: 2px solid #f8fafc;
+}
+
+#scroll-container::-webkit-scrollbar-thumb:hover,
+#editor::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+#scroll-container::-webkit-scrollbar-corner,
+#editor::-webkit-scrollbar-corner {
+  background: #f8fafc;
+}
+
+/* Pastikan tanpa outline fokus bawaan */
+#editor:focus {
+  outline: none;
+}
+
+/* Sembunyikan scrollbar di bar tab tapi tetap bisa digeser horizontal */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Efek fade halus di ujung kiri dan kanan daftar tab */
+.tab-fade-mask {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 18px, black calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, black 18px, black calc(100% - 18px), transparent 100%);
+}
+
+/* Overlay Syntax Highlighting (Highlight.js + metrik identik dengan #editor) */
+#highlight-layer,
+#editor {
+  box-sizing: border-box;
+  font-variant-ligatures: none;
+  word-spacing: 0px;
+}
+
+#highlight-layer.hljs {
+  background: transparent;
+  padding: 0 2.5rem 5rem 0.75rem; /* identik dengan pt-0 pr-10 pb-20 pl-3 */
+  margin: 0;
+  overflow: hidden;
+}
+
+#editor {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: #1e293b;
+}
+
+#editor::placeholder {
+  color: #94a3b8;
+  -webkit-text-fill-color: #94a3b8;
+}
+
+#editor::selection {
+  background: rgba(59, 130, 246, 0.22);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Dark Mode Overrides */
+html.dark,
+html.dark body {
+  background-color: #22272e;
+  color: #adbac7;
+}
+
+html.dark #scroll-container::-webkit-scrollbar-track,
+html.dark #editor::-webkit-scrollbar-track,
+html.dark #scroll-container::-webkit-scrollbar-corner,
+html.dark #editor::-webkit-scrollbar-corner {
+  background: #22272e;
+}
+
+html.dark #scroll-container::-webkit-scrollbar-thumb,
+html.dark #editor::-webkit-scrollbar-thumb {
+  background: #444c56;
+  border: 2px solid #22272e;
+}
+
+html.dark #scroll-container::-webkit-scrollbar-thumb:hover,
+html.dark #editor::-webkit-scrollbar-thumb:hover {
+  background: #545d68;
+}
+
+html.dark #editor {
+  caret-color: #adbac7;
+}
+
+html.dark #editor::placeholder {
+  color: #768390;
+  -webkit-text-fill-color: #768390;
+}
+
+html.dark #editor::selection {
+  background: rgba(96, 165, 250, 0.28);
+}
