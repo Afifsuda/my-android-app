@@ -22,7 +22,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '9.5.0'
           cache-read-only: false
 
       - name: Restore Debug Keystore
@@ -30,9 +30,11 @@ jobs:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           mkdir -p ~/.android
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Secret DEBUG_KEYSTORE_BASE64 belum diisi! Tambahkan secret tersebut di Settings > Secrets and variables > Actions agar APK selalu memakai kunci permanen dan bisa di-update tanpa uninstall."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
 
       - name: Clean Leftover Compose Sources
         run: rm -rf app/src/main/kotlin/com/example/app
