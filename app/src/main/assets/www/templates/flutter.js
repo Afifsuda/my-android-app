@@ -1,0 +1,53 @@
+// Template Project: MyFlutterApp (Flutter)
+window.PROJECT_TEMPLATES = window.PROJECT_TEMPLATES || {};
+window.PROJECT_TEMPLATES.flutter = {
+  "id": "flutter",
+  "label": "MyFlutterApp",
+  "badge": "Flutter",
+  "branch": "flutter",
+  "storageKey": "ide_project_state_flutter_v5",
+  "defaultPath": "lib/main.dart",
+  "files": {
+    ".github/workflows/build-apk.yml": "name: Build Flutter APK\n\non:\n  workflow_dispatch:\n\npermissions:\n  contents: write\n\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Checkout code\n        uses: actions/checkout@v4\n\n      - name: Set up JDK 17\n        uses: actions/setup-java@v4\n        with:\n          java-version: '17'\n          distribution: 'temurin'\n\n      - name: Set up Flutter\n        uses: subosito/flutter-action@v2\n        with:\n          channel: 'stable'\n          cache: true\n\n      - name: Restore Debug Keystore\n        env:\n          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}\n        run: |\n          mkdir -p ~/.android\n          if [ -z \"$KEYSTORE_B64\" ]; then\n            echo \"::error::Secret DEBUG_KEYSTORE_BASE64 belum diisi! Tambahkan secret tersebut di Settings > Secrets and variables > Actions agar APK selalu memakai kunci permanen dan bisa di-update tanpa uninstall.\"\n            exit 1\n          fi\n          echo \"$KEYSTORE_B64\" | base64 --decode > ~/.android/debug.keystore\n\n      - name: Ensure Gradle Wrapper 9.5.0\n        run: |\n          mkdir -p android/gradle/wrapper\n          cat << 'EOF' > android/gradle/wrapper/gradle-wrapper.properties\n          distributionBase=GRADLE_USER_HOME\n          distributionPath=wrapper/dists\n          zipStoreBase=GRADLE_USER_HOME\n          zipStorePath=wrapper/dists\n          distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-all.zip\n          EOF\n          cat android/gradle/wrapper/gradle-wrapper.properties\n\n      - name: Install Dependencies\n        run: flutter pub get\n\n      - name: Build Release APK (arm64)\n        run: flutter build apk --release --target-platform android-arm64 --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}\n\n      - name: Upload APK to GitHub Release\n        uses: softprops/action-gh-release@v2\n        with:\n          tag_name: flutter-build-${{ github.run_number }}\n          name: Flutter Release APK #${{ github.run_number }}\n          make_latest: true\n          files: build/app/outputs/flutter-apk/app-release.apk\n          generate_release_notes: true\n",
+    "pubspec.yaml": "name: my_flutter_app\ndescription: Minimal Flutter project built with GitHub Actions.\npublish_to: 'none'\nversion: 1.0.0+1\n\nenvironment:\n  sdk: '>=3.14.0 <4.0.0'\n\ndependencies:\n  flutter:\n    sdk: flutter\n\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n  flutter_lints: ^4.0.0\n\nflutter:\n  uses-material-design: true\n",
+    "lib/main.dart": "import 'dart:async';\nimport 'dart:ui';\nimport 'package:flutter/material.dart';\nimport 'package:flutter/services.dart';\n\nfinal ValueNotifier<String?> globalCrashLog = ValueNotifier<String?>(null);\n\nvoid reportError(Object error, StackTrace? stack) {\n  final text = 'ERROR: $error\\n\\n${stack ?? ''}';\n  globalCrashLog.value = text;\n  Clipboard.setData(ClipboardData(text: text));\n}\n\nvoid main() {\n  WidgetsFlutterBinding.ensureInitialized();\n\n  FlutterError.onError = (FlutterErrorDetails details) {\n    reportError(details.exception, details.stack);\n  };\n\n  PlatformDispatcher.instance.onError = (error, stack) {\n    reportError(error, stack);\n    return true;\n  };\n\n  ErrorWidget.builder = (FlutterErrorDetails details) {\n    final text = 'WIDGET ERROR: ${details.exception}\\n\\n${details.stack ?? ''}';\n    Clipboard.setData(ClipboardData(text: text));\n    return CrashLogScreen(log: text);\n  };\n\n  runZonedGuarded(\n    () => runApp(const MyFlutterApp()),\n    (error, stack) => reportError(error, stack),\n  );\n}\n\nclass MyFlutterApp extends StatelessWidget {\n  const MyFlutterApp({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return MaterialApp(\n      title: 'MyFlutterApp',\n      debugShowCheckedModeBanner: false,\n      theme: ThemeData(\n        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB)),\n        useMaterial3: true,\n      ),\n      home: ValueListenableBuilder<String?>(\n        valueListenable: globalCrashLog,\n        builder: (context, log, _) {\n          if (log != null) return CrashLogScreen(log: log);\n          return const HomePage();\n        },\n      ),\n    );\n  }\n}\n\nclass CrashLogScreen extends StatelessWidget {\n  final String log;\n  const CrashLogScreen({super.key, required this.log});\n\n  @override\n  Widget build(BuildContext context) {\n    return Scaffold(\n      backgroundColor: const Color(0xFF22272E),\n      appBar: AppBar(\n        backgroundColor: const Color(0xFF2D333B),\n        foregroundColor: const Color(0xFFCDd9E5),\n        title: const Text('Error Log (Otomatis Disalin)', style: TextStyle(fontSize: 15)),\n        actions: [\n          TextButton(\n            onPressed: () => Clipboard.setData(ClipboardData(text: log)),\n            child: const Text('Salin'),\n          ),\n        ],\n      ),\n      body: SingleChildScrollView(\n        padding: const EdgeInsets.all(14),\n        child: SelectableText(\n          log,\n          style: const TextStyle(\n            color: Color(0xFFF47067),\n            fontFamily: 'monospace',\n            fontSize: 12,\n            height: 1.5,\n          ),\n        ),\n      ),\n    );\n  }\n}\n\nclass HomePage extends StatelessWidget {\n  const HomePage({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return Scaffold(\n      appBar: AppBar(title: const Text('MyFlutterApp')),\n      body: const Center(\n        child: Text(\n          'Halo dari Flutter!',\n          style: TextStyle(fontSize: 18),\n        ),\n      ),\n    );\n  }\n}\n",
+    "analysis_options.yaml": "include: package:flutter_lints/flutter.yaml\n",
+    "android/app/src/main/kotlin/com/example/my_flutter_app/MainActivity.kt": "package com.example.my_flutter_app\n\nimport io.flutter.embedding.android.FlutterActivity\n\nclass MainActivity : FlutterActivity()\n",
+    "android/app/src/main/AndroidManifest.xml": "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application\n        android:label=\"MyFlutterApp\"\n        android:name=\"${applicationName}\">\n        <activity\n            android:name=\".MainActivity\"\n            android:exported=\"true\"\n            android:launchMode=\"singleTop\"\n            android:theme=\"@android:style/Theme.Light.NoTitleBar\"\n            android:configChanges=\"orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode\"\n            android:hardwareAccelerated=\"true\"\n            android:windowSoftInputMode=\"adjustResize\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\" />\n                <category android:name=\"android.intent.category.LAUNCHER\" />\n            </intent-filter>\n        </activity>\n        <meta-data\n            android:name=\"flutterEmbedding\"\n            android:value=\"2\" />\n    </application>\n</manifest>\n",
+    "android/app/build.gradle": "plugins {\n    id \"com.android.application\"\n    id \"kotlin-android\"\n    id \"dev.flutter.flutter-gradle-plugin\"\n}\n\nandroid {\n    namespace = \"com.example.my_flutter_app\"\n    compileSdk = 37\n\n    defaultConfig {\n        applicationId = \"com.example.my_flutter_app\"\n        minSdk = 30\n        targetSdk = 37\n        versionCode = flutter.versionCode\n        versionName = flutter.versionName\n        ndk {\n            abiFilters += [\"arm64-v8a\"]\n        }\n    }\n\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n\n    kotlinOptions {\n        jvmTarget = \"17\"\n    }\n\n    buildTypes {\n        release {\n            signingConfig = signingConfigs.debug\n            minifyEnabled = false\n            shrinkResources = false\n        }\n    }\n}\n\nflutter {\n    source = \"../..\"\n}\n",
+    "android/build.gradle": "allprojects {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\n\nrootProject.buildDir = \"../build\"\nsubprojects {\n    project.buildDir = \"${rootProject.buildDir}/${project.name}\"\n}\n",
+    "android/gradle/wrapper/gradle-wrapper.properties": "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\ndistributionUrl=https://services.gradle.org/distributions/gradle-9.5.0-all.zip\n",
+    "android/gradle.properties": "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\norg.gradle.caching=true\norg.gradle.parallel=true\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\nandroid.builtInKotlin=false\nandroid.newDsl=false\n",
+    "android/settings.gradle": "pluginManagement {\n    def flutterSdkPath = {\n        def properties = new Properties()\n        file(\"local.properties\").withInputStream { properties.load(it) }\n        def path = properties.getProperty(\"flutter.sdk\")\n        assert path != null, \"flutter.sdk not set in local.properties\"\n        return path\n    }()\n\n    includeBuild(\"$flutterSdkPath/packages/flutter_tools/gradle\")\n\n    repositories {\n        google()\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n\nplugins {\n    id \"dev.flutter.flutter-plugin-loader\" version \"1.0.0\"\n    id \"com.android.application\" version \"9.3.1\" apply false\n    id \"org.jetbrains.kotlin.android\" version \"2.4.21\" apply false\n}\n\ninclude \":app\"\n"
+  },
+  "folders": [
+    ".github",
+    ".github/workflows",
+    "lib",
+    "android",
+    "android/app",
+    "android/app/src",
+    "android/app/src/main",
+    "android/app/src/main/kotlin",
+    "android/app/src/main/kotlin/com",
+    "android/app/src/main/kotlin/com/example",
+    "android/app/src/main/kotlin/com/example/my_flutter_app",
+    "android/gradle",
+    "android/gradle/wrapper"
+  ],
+  "expandedFolders": [
+    ".github",
+    ".github/workflows",
+    "lib",
+    "android",
+    "android/app",
+    "android/app/src",
+    "android/app/src/main",
+    "android/app/src/main/kotlin",
+    "android/app/src/main/kotlin/com",
+    "android/app/src/main/kotlin/com/example",
+    "android/app/src/main/kotlin/com/example/my_flutter_app",
+    "android/gradle",
+    "android/gradle/wrapper"
+  ]
+};
