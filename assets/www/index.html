@@ -5,6 +5,47 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MyLinuxWeb</title>
   <link rel="stylesheet" href="styles.css" />
+<script>
+(function(){
+  function showErr(title, detail){
+    var box = document.getElementById('__err_overlay');
+    if(!box){
+      box = document.createElement('div');
+      box.id = '__err_overlay';
+      box.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#22272e;color:#f47067;padding:16px;font-family:monospace;font-size:12px;overflow:auto;white-space:pre-wrap;word-break:break-word;';
+      var btn = document.createElement('button');
+      btn.textContent = 'Salin Error';
+      btn.style.cssText = 'margin-bottom:12px;padding:8px 14px;border:0;border-radius:999px;background:#2563eb;color:#fff;font-family:system-ui;font-size:12px;font-weight:600;cursor:pointer;';
+      btn.onclick = function(){
+        var text = box.dataset.err || '';
+        if(window.AndroidBridge && window.AndroidBridge.copyText){
+          window.AndroidBridge.copyText(text);
+          btn.textContent = 'Disalin!';
+        } else if(navigator.clipboard && navigator.clipboard.writeText){
+          navigator.clipboard.writeText(text).then(function(){ btn.textContent = 'Disalin!'; });
+        }
+      };
+      var pre = document.createElement('pre');
+      pre.id = '__err_pre';
+      pre.style.margin = '0';
+      box.appendChild(btn);
+      box.appendChild(pre);
+      (document.body || document.documentElement).appendChild(box);
+    }
+    var full = (box.dataset.err ? box.dataset.err + '\n\n' : '') + title + '\n' + detail;
+    box.dataset.err = full;
+    var preEl = document.getElementById('__err_pre');
+    if(preEl) preEl.textContent = full;
+  }
+  window.addEventListener('error', function(e){
+    showErr('ERROR: ' + (e.message || e.type), (e.filename || '') + ':' + (e.lineno || 0) + '\n' + (e.error && e.error.stack ? e.error.stack : ''));
+  });
+  window.addEventListener('unhandledrejection', function(e){
+    var r = e.reason;
+    showErr('PROMISE ERROR: ' + (r && r.message ? r.message : String(r)), r && r.stack ? r.stack : '');
+  });
+})();
+</script>
 </head>
 <body>
   <main class="card">
