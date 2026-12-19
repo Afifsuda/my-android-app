@@ -34,6 +34,18 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
           fi
 
+      - name: Ensure Gradle Wrapper 9.5.0
+        run: |
+          mkdir -p android/gradle/wrapper
+          cat << 'EOF' > android/gradle/wrapper/gradle-wrapper.properties
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.0-all.zip
+          EOF
+          cat android/gradle/wrapper/gradle-wrapper.properties
+
       - name: Install Dependencies
         run: flutter pub get
 
