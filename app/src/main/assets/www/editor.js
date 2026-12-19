@@ -744,6 +744,7 @@ const pickKotlinBtn = document.getElementById('pick-kotlin-btn');
 const pickFlutterBtn = document.getElementById('pick-flutter-btn');
 const pickRustBtn = document.getElementById('pick-rust-btn');
 const pickWebBtn = document.getElementById('pick-web-btn');
+const pickWebviewIdeBtn = document.getElementById('pick-webviewide-btn');
 const cfgBackBtn = document.getElementById('cfg-back-btn');
 const cfgTitle = document.getElementById('cfg-title');
 const cfgAppNameInput = document.getElementById('cfg-app-name');
@@ -764,6 +765,7 @@ const TEMPLATE_DEFAULTS = {
   flutter: { appName: 'MyFlutterApp', packageName: 'com.example.my_flutter_app', location: 'projects/flutter', branch: 'flutter' },
   rust: { appName: 'MyRustApp', packageName: 'com.example.rustapp', location: 'projects/rust', branch: 'rust' },
   web: { appName: 'MyWebApp', packageName: 'com.example.webapp', location: 'projects/web', branch: 'web' },
+  webviewide: { appName: 'CloudIDE', packageName: 'com.afif.cloudide', location: 'projects/webviewide', branch: 'webviewide' },
 };
 
 let pendingTemplateType = null;
@@ -773,6 +775,7 @@ const TEMPLATE_ICONS = {
   flutter: { src: 'icons/flutter.svg', cls: 'w-7 h-7 object-contain' },
   rust: { src: 'icons/rust.svg', cls: 'w-7 h-7 object-contain dark:invert' },
   web: { src: 'icons/html5.png', cls: 'w-7 h-7 object-contain' },
+  webviewide: { src: 'icons/html5.png', cls: 'w-7 h-7 object-contain' },
 };
 
 function migrateLegacyProjectsIfNeeded() {
@@ -780,7 +783,7 @@ function migrateLegacyProjectsIfNeeded() {
     return loadProjectsList();
   }
   const migrated = [];
-  for (const type of ['kotlin', 'flutter', 'rust', 'web']) {
+  for (const type of ['kotlin', 'flutter', 'rust', 'web', 'webviewide']) {
     const tpl = PROJECT_TEMPLATES[type];
     if (!tpl) continue;
     try {
@@ -1255,6 +1258,7 @@ if (pickKotlinBtn) pickKotlinBtn.addEventListener('click', () => openTemplateCon
 if (pickFlutterBtn) pickFlutterBtn.addEventListener('click', () => openTemplateConfig('flutter'));
 if (pickRustBtn) pickRustBtn.addEventListener('click', () => openTemplateConfig('rust'));
 if (pickWebBtn) pickWebBtn.addEventListener('click', () => openTemplateConfig('web'));
+if (pickWebviewIdeBtn) pickWebviewIdeBtn.addEventListener('click', () => openTemplateConfig('webviewide'));
 if (cfgBackBtn) cfgBackBtn.addEventListener('click', () => showPickerStep('templates'));
 updateHomeProjectCount();
 if (cfgOpenSavedBtn) cfgOpenSavedBtn.addEventListener('click', () => {
@@ -1371,7 +1375,7 @@ const webPreviewCloseBtn = document.getElementById('web-preview-close-btn');
 
 function syncWebPreviewButton() {
   if (!webPreviewBtn) return;
-  if (activeProjectType === 'web') {
+  if (activeProjectType === 'web' || activeProjectType === 'webviewide') {
     webPreviewBtn.classList.remove('hidden');
     webPreviewBtn.classList.add('flex');
   } else {
@@ -1478,7 +1482,7 @@ function openFsDb() {
 }
 
 async function fsSaveDirHandle(projectId, handle) {
-  if (!projectId || !handle) return;
+  if (!projectId || !handle || handle.isAndroidBridge) return;
   try {
     const db = await openFsDb();
     await new Promise((resolve, reject) => {
@@ -1509,6 +1513,9 @@ async function fsLoadDirHandle(projectId) {
 
 async function ensureDirPermission(handle) {
   if (!handle) return false;
+  if (handle.isAndroidBridge) {
+    return Boolean(window.AndroidBridge && typeof window.AndroidBridge.hasFolderPermission === 'function' && window.AndroidBridge.hasFolderPermission());
+  }
   try {
     const opts = { mode: 'readwrite' };
     if (typeof handle.queryPermission === 'function') {
@@ -1524,6 +1531,12 @@ async function ensureDirPermission(handle) {
 }
 
 async function writeSingleFileToHandle(dirHandle, relativePath, content) {
+  if (dirHandle && dirHandle.isAndroidBridge) {
+    if (window.AndroidBridge && typeof window.AndroidBridge.writeFile === 'function') {
+      window.AndroidBridge.writeFile(relativePath, String(content ?? ''));
+    }
+    return;
+  }
   const parts = relativePath.split('/').filter(Boolean);
   const fileName = parts.pop();
   if (!fileName) return;
@@ -1558,8 +1571,40 @@ function setPickedLocation(folderName) {
   }
 }
 
+window.__onAndroidFolderPicked = function(info) {
+  if (!info || !info.name) {
+    if (cfgError) {
+      cfgError.textContent = 'Pemilihan folder dibatalkan atau gagal.';
+      cfgError.classList.remove('hidden');
+    }
+    return;
+  }
+  selectedDirHandle = { isAndroidBridge: true, name: info.name, uri: info.uri || '' };
+  activeDirHandle = selectedDirHandle;
+  setPickedLocation(info.name);
+};
+
+// Jika berjalan di dalam WebView APK dengan bridge SAF, pulihkan info folder tersimpan
+(function restoreAndroidBridgeFolder() {
+  if (window.AndroidBridge && typeof window.AndroidBridge.getSavedFolderInfo === 'function') {
+    try {
+      const raw = window.AndroidBridge.getSavedFolderInfo();
+      if (raw) {
+        const info = JSON.parse(raw);
+        if (info && info.name && info.uri) {
+          activeDirHandle = { isAndroidBridge: true, name: info.name, uri: info.uri };
+        }
+      }
+    } catch {}
+  }
+})();
+
 if (cfgPickLocationBtn) {
   cfgPickLocationBtn.addEventListener('click', async () => {
+    if (window.AndroidBridge && typeof window.AndroidBridge.pickFolder === 'function') {
+      window.AndroidBridge.pickFolder();
+      return;
+    }
     if (typeof window.showDirectoryPicker === 'function') {
       try {
         const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
