@@ -12,7 +12,8 @@ class SyntaxTextController extends TextEditingController {
 
   static final RegExp _tokenRegex = RegExp(
     r'(//[^\n]*|/\*[\s\S]*?\*/|#[^\n]*|<!--[^\n]*-->)'
-    r'|(r?"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')'
+    r'|(r?"(?:\\.|[^"\\])*"|'
+    r"'(?:\\.|[^'\\])*')"
     r'|\b(import|export|package|class|struct|enum|fun|fn|def|function|const|final|var|let|val|return|if|else|for|while|switch|case|break|continue|void|async|await|try|catch|extends|implements|override|pub|use|mod|impl|true|false|null|this|super|static|new|required|late|Future|Widget|State|BuildContext|String|int|double|bool|List|Map|Set)\b'
     r'|\b(\d+(?:\.\d+)?)\b',
   );
