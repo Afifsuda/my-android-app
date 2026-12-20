@@ -1,4 +1,25 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
+
+class IdePalette {
+  final bool dark;
+  const IdePalette(this.dark);
+
+  Color get bg => dark ? const Color(0xFF22272E) : const Color(0xFFFFFFFF);
+  Color get surface => dark ? const Color(0xFF2D333B) : const Color(0xFFF8FAFC);
+  Color get surfaceAlt => dark ? const Color(0xFF373E47) : const Color(0xFFF1F5F9);
+  Color get border => dark ? const Color(0xFF444C56) : const Color(0xFFE2E8F0);
+  Color get text => dark ? const Color(0xFFADBAC7) : const Color(0xFF1E293B);
+  Color get textStrong => dark ? const Color(0xFFCDD9E5) : const Color(0xFF0F172A);
+  Color get muted => dark ? const Color(0xFF768390) : const Color(0xFF64748B);
+  Color get subtle => dark ? const Color(0xFF909DAB) : const Color(0xFF94A3B8);
+  Color get accent => dark ? const Color(0xFF539BF5) : const Color(0xFF2563EB);
+  Color get accentSoft => dark ? const Color(0x24539BF5) : const Color(0x182563EB);
+  Color get success => const Color(0xFF10B981);
+  Color get danger => const Color(0xFFEF4444);
+  Color get warn => const Color(0xFFF59E0B);
+  Color get overlay => dark ? const Color(0xAA000000) : const Color(0x520F172A);
+  Color get selection => dark ? const Color(0x4760A5FA) : const Color(0x383B82F6);
+}
 
 class TemplateDef {
   final String id;
@@ -11,7 +32,7 @@ class TemplateDef {
   final String defaultBranch;
   final String defaultPath;
   final Color accent;
-  final IconData icon;
+  final String iconKey;
   final Map<String, String> files;
   final List<String> folders;
   final List<String> expandedFolders;
@@ -27,7 +48,7 @@ class TemplateDef {
     required this.defaultBranch,
     required this.defaultPath,
     required this.accent,
-    required this.icon,
+    required this.iconKey,
     required this.files,
     required this.folders,
     required this.expandedFolders,
@@ -161,28 +182,11 @@ class GitHubConfig {
       );
 }
 
-class IdePalette {
-  final bool dark;
-  const IdePalette(this.dark);
-
-  Color get bg => dark ? const Color(0xFF22272E) : Colors.white;
-  Color get surface => dark ? const Color(0xFF2D333B) : const Color(0xFFF8FAFC);
-  Color get surfaceAlt => dark ? const Color(0xFF373E47) : const Color(0xFFF1F5F9);
-  Color get border => dark ? const Color(0xFF444C56) : const Color(0xFFE2E8F0);
-  Color get text => dark ? const Color(0xFFADBAC7) : const Color(0xFF1E293B);
-  Color get textStrong => dark ? const Color(0xFFCDD9E5) : const Color(0xFF0F172A);
-  Color get muted => dark ? const Color(0xFF768390) : const Color(0xFF64748B);
-  Color get accent => dark ? const Color(0xFF539BF5) : const Color(0xFF2563EB);
-  Color get success => const Color(0xFF10B981);
-  Color get danger => const Color(0xFFEF4444);
-  Color get warn => const Color(0xFFF59E0B);
-}
-
 final List<TemplateDef> kTemplates = [
   TemplateDef(
     id: 'kotlin',
     label: 'Umum',
-    subtitle: 'Kotlin / Compose',
+    subtitle: 'main',
     badge: 'Kotlin',
     defaultAppName: 'MyAndroidApp',
     defaultPackage: 'com.example.app',
@@ -190,7 +194,7 @@ final List<TemplateDef> kTemplates = [
     defaultBranch: 'main',
     defaultPath: 'app/src/main/kotlin/MainActivity.kt',
     accent: const Color(0xFF3B82F6),
-    icon: Icons.android_rounded,
+    iconKey: 'kotlin',
     files: {
       'app/src/main/kotlin/MainActivity.kt': '''package com.example.app
 
@@ -225,7 +229,7 @@ android {
     }
 }
 ''',
-      'README.md': '# MyAndroidApp\n\nProyek Kotlin dibuat dengan CloudIDE Native Flutter.\n',
+      'README.md': '# MyAndroidApp\n\nProyek Kotlin dibuat dengan CloudIDE Native.\n',
     },
     folders: ['app', 'app/src', 'app/src/main', 'app/src/main/kotlin'],
     expandedFolders: ['app', 'app/src', 'app/src/main', 'app/src/main/kotlin'],
@@ -233,7 +237,7 @@ android {
   TemplateDef(
     id: 'flutter',
     label: 'Flutter',
-    subtitle: 'Dart Native',
+    subtitle: 'flutter',
     badge: 'Flutter',
     defaultAppName: 'MyFlutterApp',
     defaultPackage: 'com.example.my_flutter_app',
@@ -241,9 +245,9 @@ android {
     defaultBranch: 'flutter',
     defaultPath: 'lib/main.dart',
     accent: const Color(0xFF0EA5E9),
-    icon: Icons.flutter_dash_rounded,
+    iconKey: 'flutter',
     files: {
-      'lib/main.dart': '''import 'package:flutter/material.dart';
+      'lib/main.dart': '''import 'package:flutter/widgets.dart';
 
 void main() => runApp(const MyApp());
 
@@ -252,12 +256,16 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'MyFlutterApp',
-      home: Scaffold(
-        appBar: AppBar(title: const Text('MyFlutterApp')),
-        body: const Center(
-          child: Text('Halo dari Flutter!', style: TextStyle(fontSize: 22)),
+    return const WidgetsApp(
+      color: Color(0xFF0EA5E9),
+      home: ColoredBox(
+        color: Color(0xFFFFFFFF),
+        child: Center(
+          child: Text(
+            'Halo dari Flutter Custom UI!',
+            textDirection: TextDirection.ltr,
+            style: TextStyle(color: Color(0xFF0F172A), fontSize: 20),
+          ),
         ),
       ),
     );
@@ -265,7 +273,7 @@ class MyApp extends StatelessWidget {
 }
 ''',
       'pubspec.yaml': '''name: my_flutter_app
-description: Flutter project created in CloudIDE.
+description: Flutter custom UI project created in CloudIDE.
 version: 1.0.0+1
 
 environment:
@@ -282,7 +290,7 @@ dependencies:
   TemplateDef(
     id: 'rust',
     label: 'Rust',
-    subtitle: 'Native Android',
+    subtitle: 'rust',
     badge: 'Rust',
     defaultAppName: 'MyRustApp',
     defaultPackage: 'com.example.rustapp',
@@ -290,7 +298,7 @@ dependencies:
     defaultBranch: 'rust',
     defaultPath: 'src/lib.rs',
     accent: const Color(0xFFF97316),
-    icon: Icons.memory_rounded,
+    iconKey: 'rust',
     files: {
       'src/lib.rs': '''#[no_mangle]
 pub extern "C" fn greet() -> &'static str {
@@ -312,7 +320,7 @@ crate-type = ["cdylib"]
   TemplateDef(
     id: 'web',
     label: 'Web',
-    subtitle: 'HTML / CSS / JS',
+    subtitle: 'web',
     badge: 'Web',
     defaultAppName: 'MyWebApp',
     defaultPackage: 'com.example.webapp',
@@ -320,7 +328,7 @@ crate-type = ["cdylib"]
     defaultBranch: 'web',
     defaultPath: 'index.html',
     accent: const Color(0xFF10B981),
-    icon: Icons.language_rounded,
+    iconKey: 'web',
     files: {
       'index.html': '''<!DOCTYPE html>
 <html lang="id">
