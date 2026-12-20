@@ -10,6 +10,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.app.DownloadManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.DocumentsContract
@@ -147,6 +149,35 @@ class AndroidBridge(private val activity: MainActivity) {
         activity.runOnUiThread {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
             cm.setPrimaryClip(ClipData.newPlainText("CloudIDE", text))
+        }
+    }
+
+
+    @JavascriptInterface
+    fun downloadApkToFolder(url: String, subFolder: String, fileName: String): Boolean {
+        return try {
+            val allowedFolders = setOf("Kotlin", "Flutter", "Rust", "Web")
+            val safeFolder = if (subFolder in allowedFolders) subFolder else "Web"
+            val cleanName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").let {
+                if (it.lowercase().endsWith(".apk")) it else "$it.apk"
+            }
+            val dm = activity.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return false
+            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                setTitle(cleanName)
+                setDescription("Menyimpan ke Download/$safeFolder/$cleanName")
+                setMimeType("application/vnd.android.package-archive")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setAllowedOverMetered(true)
+                setAllowedOverRoaming(true)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "$safeFolder/$cleanName")
+            }
+            dm.enqueue(request)
+            toast("Mengunduh ke Download/$safeFolder/$cleanName")
+            true
+        } catch (e: Exception) {
+            lastError = "${e.javaClass.simpleName}: ${e.message ?: "download error"}"
+            toast("Gagal unduh APK: ${e.message ?: "error"}")
+            false
         }
     }
 
