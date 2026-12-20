@@ -46,6 +46,11 @@ jobs:
             base64 --decode app/src/main/assets/www/icons/html5.png.b64 > app/src/main/assets/www/icons/html5.png
             rm -f app/src/main/assets/www/icons/html5.png.b64
           fi
+          if [ -f app/src/main/res/mipmap-mdpi/ic_launcher.png.b64 ]; then base64 --decode app/src/main/res/mipmap-mdpi/ic_launcher.png.b64 > app/src/main/res/mipmap-mdpi/ic_launcher.png; rm -f app/src/main/res/mipmap-mdpi/ic_launcher.png.b64; fi
+          if [ -f app/src/main/res/mipmap-hdpi/ic_launcher.png.b64 ]; then base64 --decode app/src/main/res/mipmap-hdpi/ic_launcher.png.b64 > app/src/main/res/mipmap-hdpi/ic_launcher.png; rm -f app/src/main/res/mipmap-hdpi/ic_launcher.png.b64; fi
+          if [ -f app/src/main/res/mipmap-xhdpi/ic_launcher.png.b64 ]; then base64 --decode app/src/main/res/mipmap-xhdpi/ic_launcher.png.b64 > app/src/main/res/mipmap-xhdpi/ic_launcher.png; rm -f app/src/main/res/mipmap-xhdpi/ic_launcher.png.b64; fi
+          if [ -f app/src/main/res/mipmap-xxhdpi/ic_launcher.png.b64 ]; then base64 --decode app/src/main/res/mipmap-xxhdpi/ic_launcher.png.b64 > app/src/main/res/mipmap-xxhdpi/ic_launcher.png; rm -f app/src/main/res/mipmap-xxhdpi/ic_launcher.png.b64; fi
+          if [ -f app/src/main/res/mipmap-xxxhdpi/ic_launcher.png.b64 ]; then base64 --decode app/src/main/res/mipmap-xxxhdpi/ic_launcher.png.b64 > app/src/main/res/mipmap-xxxhdpi/ic_launcher.png; rm -f app/src/main/res/mipmap-xxxhdpi/ic_launcher.png.b64; fi
 
       - name: Clean Leftover Compose Sources
         run: rm -rf app/src/main/kotlin/com/example/app
