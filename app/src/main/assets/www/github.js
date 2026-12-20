@@ -3,6 +3,9 @@ const GH_CONFIG_KEY = 'ide_github_config_v1';
 const GH_SYNC_CACHE_KEY = 'ide_github_sync_cache_v1';
 let lastBuildErrorText = '';
 let buildPollTimer = null;
+const buildDownloadApkBtn = document.getElementById('build-download-apk-btn');
+let lastReleaseApk = null;
+const RELEASE_FOLDER_MAP = { kotlin: 'Kotlin', flutter: 'Flutter', rust: 'Rust', web: 'Web', webviewide: 'Web' };
 
 function loadSyncCache() {
   try {
@@ -205,6 +208,45 @@ async function pushAllFilesToGithub(cfg) {
   appendBuildLog(`📦 Sync selesai: ${uploadedCount} diubah, ${skippedCount} di-skip (cache)`);
 }
 
+
+function triggerApkDownload(apkInfo) {
+  if (!apkInfo || !apkInfo.url) return;
+  const subFolder = apkInfo.folder || 'Web';
+  const fileName = apkInfo.fileName || 'app-release.apk';
+  if (window.AndroidBridge && typeof window.AndroidBridge.downloadApkToFolder === 'function') {
+    const ok = window.AndroidBridge.downloadApkToFolder(apkInfo.url, subFolder, fileName);
+    if (ok) {
+      appendBuildLog(`📥 Mengunduh otomatis ke Download/${subFolder}/${fileName}`);
+      return;
+    }
+  }
+  window.open(apkInfo.url, '_blank', 'noopener');
+}
+
+if (buildDownloadApkBtn) {
+  buildDownloadApkBtn.addEventListener('click', () => {
+    if (lastReleaseApk) triggerApkDownload(lastReleaseApk);
+  });
+}
+
+async function fetchLatestReleaseApk(cfg, runNumber) {
+  try {
+    const rel = await ghRequest(cfg, `/repos/${cfg.owner}/${cfg.repo}/releases/latest?_t=${Date.now()}`);
+    const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
+    const apk = assets.find((a) => a && typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk'));
+    if (!apk || !apk.browser_download_url) return null;
+    const type = (typeof activeProjectType === 'string' && activeProjectType) ? activeProjectType : 'web';
+    const folder = RELEASE_FOLDER_MAP[type] || 'Web';
+    const appBase = (typeof activeProjectMeta === 'object' && activeProjectMeta && activeProjectMeta.appName)
+      ? activeProjectMeta.appName.replace(/[^a-zA-Z0-9_-]/g, '')
+      : folder;
+    const fileName = `${appBase || folder}-r${runNumber || rel.tag_name || 'latest'}.apk`;
+    return { url: apk.browser_download_url, fileName, folder, tag: rel.tag_name || '' };
+  } catch {
+    return null;
+  }
+}
+
 async function pollLatestWorkflowRun(cfg, previousRunId = null) {
   if (buildPollTimer) clearTimeout(buildPollTimer);
   let attempts = 0;
@@ -220,7 +262,7 @@ async function pollLatestWorkflowRun(cfg, previousRunId = null) {
         return;
       }
 
-      buildArtifactLink.href = run.html_url;
+      buildArtifactLink.href = `https://github.com/${cfg.owner}/${cfg.repo}/releases`;
       buildArtifactLink.classList.remove('hidden');
 
       const jobsData = await ghRequest(cfg, `/repos/${cfg.owner}/${cfg.repo}/actions/runs/${run.id}/jobs`);
@@ -236,7 +278,15 @@ async function pollLatestWorkflowRun(cfg, previousRunId = null) {
       if (run.status === 'completed') {
         if (run.conclusion === 'success') {
           setBuildStatus('success', 'Build APK Selesai!');
-          appendBuildLog('\n🎉 Build sukses! Klik "Buka Build" untuk download artifact APK.');
+          appendBuildLog('\n🎉 Build sukses! Mencari file APK di Releases...');
+          const apkInfo = await fetchLatestReleaseApk(cfg, run.run_number);
+          if (apkInfo) {
+            lastReleaseApk = apkInfo;
+            if (buildDownloadApkBtn) buildDownloadApkBtn.classList.remove('hidden');
+            triggerApkDownload(apkInfo);
+          } else {
+            appendBuildLog('ℹ️ Klik "Releases" untuk mengunduh APK manual.');
+          }
         } else {
           setBuildStatus('error', `Build Gagal (${run.conclusion})`);
           lastBuildErrorText = `GitHub Actions ${cfg.owner}/${cfg.repo} Run #${run.run_number} gagal (${run.conclusion}):\n${buildLog.textContent}\nLink: ${run.html_url}`;
@@ -269,6 +319,8 @@ async function startGithubBuild() {
   buildLog.textContent = '';
   lastBuildErrorText = '';
   buildArtifactLink.classList.add('hidden');
+  if (buildDownloadApkBtn) buildDownloadApkBtn.classList.add('hidden');
+  lastReleaseApk = null;
   buildCopyErrorBtn.classList.add('hidden');
   showBuildPanel();
   setBuildStatus('running', `Push ke ${cfg.owner}/${cfg.repo}...`);
@@ -428,6 +480,8 @@ async function pullFilesFromGithub() {
   buildLog.textContent = '';
   lastBuildErrorText = '';
   buildArtifactLink.classList.add('hidden');
+  if (buildDownloadApkBtn) buildDownloadApkBtn.classList.add('hidden');
+  lastReleaseApk = null;
   buildCopyErrorBtn.classList.add('hidden');
   showBuildPanel();
   setBuildStatus('running', `Pull dari ${cfg.owner}/${cfg.repo} (${cfg.branch})...`);
@@ -552,6 +606,8 @@ async function loadRecentCommits() {
   buildLog.textContent = '';
   lastBuildErrorText = '';
   buildArtifactLink.classList.add('hidden');
+  if (buildDownloadApkBtn) buildDownloadApkBtn.classList.add('hidden');
+  lastReleaseApk = null;
   buildCopyErrorBtn.classList.add('hidden');
   showBuildPanel();
   setBuildStatus('running', `Memuat commit (${cfg.branch})...`);
