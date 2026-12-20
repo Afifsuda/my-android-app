@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "com.example.my_flutter_app"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.example.my_flutter_app"
-        minSdk = 24
-        targetSdk = flutter.targetSdkVersion
+        minSdk = 30
+        targetSdk = 37
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         ndk {
