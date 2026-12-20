@@ -26,6 +26,7 @@ class MainActivity : Activity() {
         const val PREFS_NAME = "cloudide_prefs"
         const val KEY_TREE_URI = "tree_uri"
         val SKIP_DIRS = setOf(".git", "build", "node_modules", "target", ".dart_tool", ".gradle", "__pycache__", ".idea")
+        val BINARY_EXTS = setOf(".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".apk", ".aab", ".zip", ".jar", ".so", ".keystore", ".dex")
     }
 
     private lateinit var webView: WebView
@@ -105,6 +106,11 @@ class MainActivity : Activity() {
 }
 
 class AndroidBridge(private val activity: MainActivity) {
+    @Volatile
+    private var lastError: String = ""
+
+    @JavascriptInterface
+    fun getLastError(): String = lastError
 
     @JavascriptInterface
     fun toast(message: String) {
@@ -209,18 +215,64 @@ class AndroidBridge(private val activity: MainActivity) {
         )
         activity.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
             while (cursor.moveToNext()) {
-                val id = cursor.getString(0)
-                val name = cursor.getString(1)
-                val mime = cursor.getString(2)
+                val id = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: continue
+                val mime = cursor.getString(2) ?: ""
                 if (name == targetName) return Pair(id, mime)
             }
         }
         return null
     }
 
+    private fun getDisplayName(docUri: Uri): String? {
+        return try {
+            activity.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun ensureExactFileName(docUri: Uri, desiredName: String): Uri {
+        val currentName = getDisplayName(docUri)
+        if (currentName == null || currentName == desiredName) return docUri
+        return try {
+            DocumentsContract.renameDocument(activity.contentResolver, docUri, desiredName) ?: docUri
+        } catch (_: Exception) {
+            docUri
+        }
+    }
+
+    private fun writeUtf8(fileUri: Uri, content: String): Boolean {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        for (mode in arrayOf("wt", "rwt", "w")) {
+            try {
+                activity.contentResolver.openOutputStream(fileUri, mode)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    return true
+                }
+            } catch (_: Exception) {
+                // Coba mode berikutnya
+            }
+        }
+        return false
+    }
+
     @JavascriptInterface
     fun writeFile(relPath: String, content: String): Boolean {
-        val treeUri = getSavedTreeUri() ?: return false
+        lastError = ""
+        val treeUri = getSavedTreeUri() ?: run {
+            lastError = "Folder belum dipilih."
+            return false
+        }
         return try {
             val parts = relPath.split('/').filter { it.isNotBlank() }
             if (parts.isEmpty()) return false
@@ -239,7 +291,10 @@ class AndroidBridge(private val activity: MainActivity) {
                         parentUri,
                         DocumentsContract.Document.MIME_TYPE_DIR,
                         dir
-                    ) ?: return false
+                    ) ?: run {
+                        lastError = "Gagal membuat folder: $dir"
+                        return false
+                    }
                     currentDocId = DocumentsContract.getDocumentId(created)
                 }
             }
@@ -249,24 +304,22 @@ class AndroidBridge(private val activity: MainActivity) {
                 DocumentsContract.buildDocumentUriUsingTree(treeUri, existingFile.first)
             } else {
                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
-                val mime = when {
-                    fileName.endsWith(".html") -> "text/html"
-                    fileName.endsWith(".css") -> "text/css"
-                    fileName.endsWith(".js") -> "application/javascript"
-                    fileName.endsWith(".json") -> "application/json"
-                    fileName.endsWith(".xml") -> "text/xml"
-                    fileName.endsWith(".svg") -> "image/svg+xml"
-                    else -> "text/plain"
+                // Selalu pakai application/octet-stream (kecuali file .txt asli) supaya Android SAF tidak menambahkan .txt otomatis
+                val mime = if (fileName.endsWith(".txt", ignoreCase = true)) "text/plain" else "application/octet-stream"
+                val created = DocumentsContract.createDocument(activity.contentResolver, parentUri, mime, fileName) ?: run {
+                    lastError = "Gagal membuat file: $fileName"
+                    return false
                 }
-                DocumentsContract.createDocument(activity.contentResolver, parentUri, mime, fileName) ?: return false
+                ensureExactFileName(created, fileName)
             }
 
-            activity.contentResolver.openOutputStream(fileUri, "wt")?.use { out ->
-                out.write(content.toByteArray(Charsets.UTF_8))
-                out.flush()
+            if (!writeUtf8(fileUri, content)) {
+                lastError = "Gagal menulis isi file: $fileName"
+                return false
             }
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "${e.javaClass.simpleName}: ${e.message ?: "unknown"}"
             false
         }
     }
@@ -285,7 +338,7 @@ class AndroidBridge(private val activity: MainActivity) {
             )
             activity.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                 while (cursor.moveToNext()) {
-                    val childId = cursor.getString(0)
+                    val childId = cursor.getString(0) ?: continue
                     val name = cursor.getString(1) ?: continue
                     val mime = cursor.getString(2) ?: ""
                     val size = if (cursor.isNull(3)) 0L else cursor.getLong(3)
@@ -293,14 +346,18 @@ class AndroidBridge(private val activity: MainActivity) {
                         if (name !in MainActivity.SKIP_DIRS) {
                             walk(childId, if (prefix.isEmpty()) name else "$prefix/$name")
                         }
-                    } else if (size <= 1_000_000L && !name.endsWith(".png") && !name.endsWith(".jpg") && !name.endsWith(".apk")) {
-                        val rel = if (prefix.isEmpty()) name else "$prefix/$name"
-                        try {
-                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                            activity.contentResolver.openInputStream(docUri)?.use { input ->
-                                result.put(rel, input.bufferedReader(Charsets.UTF_8).readText())
-                            }
-                        } catch (_: Exception) {}
+                    } else {
+                        val lower = name.lowercase()
+                        val isBinary = MainActivity.BINARY_EXTS.any { lower.endsWith(it) }
+                        if (size <= 1_000_000L && !isBinary) {
+                            val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                            try {
+                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                                activity.contentResolver.openInputStream(docUri)?.use { input ->
+                                    result.put(rel, input.bufferedReader(Charsets.UTF_8).readText())
+                                }
+                            } catch (_: Exception) {}
+                        }
                     }
                 }
             }
@@ -308,7 +365,8 @@ class AndroidBridge(private val activity: MainActivity) {
         return try {
             walk(DocumentsContract.getTreeDocumentId(treeUri), "")
             result.toString()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "${e.javaClass.simpleName}: ${e.message ?: "unknown"}"
             "{}"
         }
     }
