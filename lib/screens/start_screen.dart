@@ -1,6 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import '../models/ide_models.dart';
 import '../services/storage_service.dart';
+import '../widgets/custom_ui.dart';
+import '../widgets/ide_icons.dart';
 
 enum _StartStep { home, open, templates, config }
 
@@ -82,7 +84,6 @@ class _StartScreenState extends State<StartScreen> {
       return;
     }
 
-    final files = Map<String, String>.from(_selected.files);
     final now = DateTime.now().millisecondsSinceEpoch;
     final entry = ProjectEntry(
       id: 'proj_${_selected.id}_$now',
@@ -94,7 +95,7 @@ class _StartScreenState extends State<StartScreen> {
       minSdk: _minSdk,
       activeFile: _selected.defaultPath,
       openTabs: [_selected.defaultPath],
-      files: files,
+      files: Map<String, String>.from(_selected.files),
       folders: List<String>.from(_selected.folders),
       expandedFolders: List<String>.from(_selected.expandedFolders),
       updatedAt: now,
@@ -112,14 +113,14 @@ class _StartScreenState extends State<StartScreen> {
   @override
   Widget build(BuildContext context) {
     final p = IdePalette(widget.darkMode);
-    return Scaffold(
-      backgroundColor: p.bg,
-      body: SafeArea(
+    return ColoredBox(
+      color: p.bg,
+      child: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
+              constraints: const BoxConstraints(maxWidth: 440),
               child: Container(
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
@@ -128,9 +129,9 @@ class _StartScreenState extends State<StartScreen> {
                   border: Border.all(color: p.border),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withOpacity(widget.darkMode ? 0.35 : 0.06),
-                      blurRadius: 20,
-                      offset: const Offset(0, 8),
+                      color: Color(widget.darkMode ? 0x59000000 : 0x120F172A),
+                      blurRadius: 24,
+                      offset: const Offset(0, 10),
                     ),
                   ],
                 ),
@@ -161,25 +162,31 @@ class _StartScreenState extends State<StartScreen> {
           width: 36,
           height: 36,
           decoration: BoxDecoration(
-            color: p.accent.withOpacity(0.14),
-            borderRadius: BorderRadius.circular(10),
+            color: p.accentSoft,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: p.accent.withOpacity(0.3)),
           ),
-          child: Icon(Icons.code_rounded, color: p.accent, size: 22),
+          alignment: Alignment.center,
+          child: IdeIcon('code', size: 19, color: p.accent),
         ),
         const SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('CloudIDE', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.textStrong)),
-              Text('Flutter Native IDE (tanpa WebView)', style: TextStyle(fontSize: 11, color: p.muted)),
+              Text('CloudIDE', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textStrong, decoration: TextDecoration.none)),
+              Text('Custom UI • Native Flutter', style: TextStyle(fontSize: 10.5, color: p.muted, decoration: TextDecoration.none)),
             ],
           ),
         ),
-        IconButton(
-          onPressed: widget.onToggleDark,
-          icon: Icon(widget.darkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded, color: p.muted, size: 20),
-          tooltip: 'Ganti Tema',
+        CustomIconBtn(
+          icon: widget.darkMode ? 'sun' : 'moon',
+          color: p.muted,
+          bg: p.bg,
+          borderColor: p.border,
+          size: 32,
+          iconSize: 15,
+          onTap: widget.onToggleDark,
         ),
       ],
     );
@@ -189,8 +196,7 @@ class _StartScreenState extends State<StartScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(14),
+        GestureDetector(
           onTap: () => setState(() => _step = _StartStep.templates),
           child: Container(
             padding: const EdgeInsets.all(14),
@@ -200,25 +206,25 @@ class _StartScreenState extends State<StartScreen> {
             ),
             child: const Row(
               children: [
-                Icon(Icons.add_circle_outline_rounded, color: Colors.white, size: 22),
+                IdeIcon('plus', size: 20, color: Color(0xFFFFFFFF)),
                 SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Proyek Baru', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14)),
-                      Text('Pilih template Kotlin, Flutter, Rust, atau Web', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                      Text('Proyek Baru', style: TextStyle(color: Color(0xFFFFFFFF), fontWeight: FontWeight.w700, fontSize: 13.5, decoration: TextDecoration.none)),
+                      SizedBox(height: 1),
+                      Text('Pilih template Kotlin, Flutter, Rust, atau Web', style: TextStyle(color: Color(0xCCFFFFFF), fontSize: 10.5, decoration: TextDecoration.none)),
                     ],
                   ),
                 ),
-                Icon(Icons.chevron_right_rounded, color: Colors.white),
+                IdeIcon('chevron_right', size: 18, color: Color(0xFFFFFFFF)),
               ],
             ),
           ),
         ),
         const SizedBox(height: 10),
-        InkWell(
-          borderRadius: BorderRadius.circular(14),
+        GestureDetector(
           onTap: () async {
             await _loadProjects();
             if (mounted) setState(() => _step = _StartStep.open);
@@ -232,14 +238,15 @@ class _StartScreenState extends State<StartScreen> {
             ),
             child: Row(
               children: [
-                Icon(Icons.folder_open_rounded, color: p.textStrong, size: 22),
+                IdeIcon('folder', size: 20, color: p.textStrong),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Buka Proyek', style: TextStyle(color: p.textStrong, fontWeight: FontWeight.w700, fontSize: 14)),
-                      Text('Lanjutkan proyek yang tersimpan', style: TextStyle(color: p.muted, fontSize: 11)),
+                      Text('Buka Proyek', style: TextStyle(color: p.textStrong, fontWeight: FontWeight.w700, fontSize: 13.5, decoration: TextDecoration.none)),
+                      const SizedBox(height: 1),
+                      Text('Lanjutkan proyek tersimpan', style: TextStyle(color: p.muted, fontSize: 10.5, decoration: TextDecoration.none)),
                     ],
                   ),
                 ),
@@ -249,7 +256,7 @@ class _StartScreenState extends State<StartScreen> {
                     color: p.surfaceAlt,
                     borderRadius: BorderRadius.circular(999),
                   ),
-                  child: Text('${_projects.length}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textStrong)),
+                  child: Text('${_projects.length}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textStrong, decoration: TextDecoration.none)),
                 ),
               ],
             ),
@@ -263,33 +270,64 @@ class _StartScreenState extends State<StartScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _stepBar(p, 'Buka Proyek Tersimpan', () => setState(() => _step = _StartStep.home)),
-        const SizedBox(height: 10),
+        _stepHeader(p, 'Proyek Tersimpan', () => setState(() => _step = _StartStep.home)),
+        const SizedBox(height: 12),
         if (_projects.isEmpty)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 24),
-            child: Text('Belum ada proyek tersimpan.', textAlign: TextAlign.center, style: TextStyle(color: p.muted, fontSize: 12)),
+            padding: const EdgeInsets.symmetric(vertical: 22),
+            child: Text('Belum ada proyek tersimpan.', textAlign: TextAlign.center, style: TextStyle(color: p.muted, fontSize: 12, decoration: TextDecoration.none)),
           )
         else
           ..._projects.map((proj) {
             final tpl = findTemplate(proj.type);
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
                 color: p.bg,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: p.border),
               ),
-              child: ListTile(
-                dense: true,
-                leading: Icon(tpl.icon, color: tpl.accent),
-                title: Text(proj.appName, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: p.textStrong)),
-                subtitle: Text('${proj.packageName} • ${proj.branch}', style: TextStyle(fontSize: 11, color: p.muted)),
-                onTap: () => widget.onOpenProject(proj),
-                trailing: IconButton(
-                  icon: Icon(Icons.delete_outline_rounded, size: 18, color: p.danger),
-                  onPressed: () => _deleteProject(proj),
-                ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => widget.onOpenProject(proj),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: tpl.accent.withOpacity(0.14),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            alignment: Alignment.center,
+                            child: IdeIcon(tpl.iconKey, size: 17, color: tpl.accent),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(proj.appName, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5, color: p.textStrong, decoration: TextDecoration.none)),
+                                Text('${proj.packageName} • ${proj.branch}', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5, color: p.muted, decoration: TextDecoration.none)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  CustomIconBtn(
+                    icon: 'trash',
+                    color: p.danger,
+                    size: 30,
+                    iconSize: 15,
+                    onTap: () => _deleteProject(proj),
+                  ),
+                ],
               ),
             );
           }),
@@ -301,18 +339,17 @@ class _StartScreenState extends State<StartScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _stepBar(p, 'Pilih Template', () => setState(() => _step = _StartStep.home)),
+        _stepHeader(p, 'Pilih Template', () => setState(() => _step = _StartStep.home)),
         const SizedBox(height: 12),
         GridView.count(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           crossAxisCount: 2,
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
-          childAspectRatio: 1.35,
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
+          childAspectRatio: 1.4,
           children: kTemplates.map((tpl) {
-            return InkWell(
-              borderRadius: BorderRadius.circular(14),
+            return GestureDetector(
               onTap: () => _openConfig(tpl),
               child: Container(
                 padding: const EdgeInsets.all(12),
@@ -324,10 +361,10 @@ class _StartScreenState extends State<StartScreen> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(tpl.icon, color: tpl.accent, size: 30),
+                    IdeIcon(tpl.iconKey, size: 28, color: tpl.accent),
                     const SizedBox(height: 6),
-                    Text(tpl.label, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: p.textStrong)),
-                    Text(tpl.subtitle, style: TextStyle(fontSize: 10, color: p.muted)),
+                    Text(tpl.label, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5, color: p.textStrong, decoration: TextDecoration.none)),
+                    Text(tpl.subtitle, style: TextStyle(fontSize: 10, color: p.muted, decoration: TextDecoration.none)),
                   ],
                 ),
               ),
@@ -342,84 +379,67 @@ class _StartScreenState extends State<StartScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _stepBar(p, 'Konfigurasi ${_selected.label}', () => setState(() => _step = _StartStep.templates)),
+        _stepHeader(p, 'Konfigurasi ${_selected.label}', () => setState(() => _step = _StartStep.templates)),
         const SizedBox(height: 12),
-        _field(p, 'Nama Aplikasi', _appNameCtrl),
+        CustomInput(label: 'Nama Aplikasi', controller: _appNameCtrl, palette: p),
         const SizedBox(height: 8),
-        _field(p, 'Package Name', _packageCtrl),
+        CustomInput(label: 'Package Name', controller: _packageCtrl, palette: p, monospace: true),
         const SizedBox(height: 8),
-        _field(p, 'Lokasi Proyek', _locationCtrl),
+        CustomInput(label: 'Lokasi Proyek', controller: _locationCtrl, palette: p, monospace: true),
         const SizedBox(height: 8),
-        _field(p, 'Branch GitHub', _branchCtrl),
-        const SizedBox(height: 8),
-        DropdownButtonFormField<int>(
-          value: _minSdk,
-          dropdownColor: p.surface,
-          style: TextStyle(color: p.textStrong, fontSize: 13),
-          decoration: InputDecoration(
-            labelText: 'Minimum SDK',
-            labelStyle: TextStyle(color: p.muted, fontSize: 12),
-            filled: true,
-            fillColor: p.bg,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: p.border)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: p.border)),
-            isDense: true,
-          ),
-          items: const [24, 26, 28, 30, 31, 33, 34]
-              .map((sdk) => DropdownMenuItem(value: sdk, child: Text('API $sdk')))
-              .toList(),
-          onChanged: (v) {
-            if (v != null) setState(() => _minSdk = v);
-          },
+        CustomInput(label: 'Branch GitHub', controller: _branchCtrl, palette: p, monospace: true),
+        const SizedBox(height: 10),
+        CustomChipSelector<int>(
+          label: 'Minimum SDK',
+          items: const [24, 26, 28, 30, 31, 33, 34],
+          selected: _minSdk,
+          format: (v) => 'API $v',
+          palette: p,
+          onSelect: (v) => setState(() => _minSdk = v),
         ),
         if (_error.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text(_error, style: TextStyle(color: p.danger, fontSize: 11, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: p.danger.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: p.danger.withOpacity(0.35)),
+            ),
+            child: Text(_error, style: TextStyle(color: p.danger, fontSize: 11, fontWeight: FontWeight.w600, decoration: TextDecoration.none)),
+          ),
         ],
         const SizedBox(height: 14),
-        ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: p.accent,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-          onPressed: _createProject,
-          icon: const Icon(Icons.rocket_launch_rounded, size: 18),
-          label: const Text('Buat & Buka Proyek', style: TextStyle(fontWeight: FontWeight.w700)),
+        CustomButton(
+          label: 'Buat & Buka Proyek',
+          icon: 'play',
+          bg: p.accent,
+          fg: const Color(0xFFFFFFFF),
+          expand: true,
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          onTap: _createProject,
         ),
       ],
     );
   }
 
-  Widget _stepBar(IdePalette p, String title, VoidCallback onBack) {
+  Widget _stepHeader(IdePalette p, String title, VoidCallback onBack) {
     return Row(
       children: [
-        IconButton(
-          onPressed: onBack,
-          icon: Icon(Icons.arrow_back_rounded, color: p.textStrong, size: 20),
-          visualDensity: VisualDensity.compact,
+        CustomIconBtn(
+          icon: 'back',
+          color: p.textStrong,
+          bg: p.bg,
+          borderColor: p.border,
+          size: 30,
+          iconSize: 15,
+          onTap: onBack,
         ),
+        const SizedBox(width: 10),
         Expanded(
-          child: Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textStrong)),
+          child: Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textStrong, decoration: TextDecoration.none)),
         ),
       ],
-    );
-  }
-
-  Widget _field(IdePalette p, String label, TextEditingController ctrl) {
-    return TextField(
-      controller: ctrl,
-      style: TextStyle(color: p.textStrong, fontSize: 13),
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: TextStyle(color: p.muted, fontSize: 12),
-        filled: true,
-        fillColor: p.bg,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: p.border)),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: p.border)),
-        isDense: true,
-      ),
     );
   }
 }
