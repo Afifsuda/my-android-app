@@ -1,1 +1,3 @@
-# my-android-app
+# MyAndroidApp
+
+Proyek Kotlin dibuat dengan CloudIDE Native.
