@@ -6,13 +6,11 @@ class GitHubCommit {
   final String sha;
   final String message;
   final String author;
-  final String date;
 
   GitHubCommit({
     required this.sha,
     required this.message,
     required this.author,
-    required this.date,
   });
 }
 
@@ -47,17 +45,17 @@ class GitHubService {
     final uri = Uri.parse('${_base(cfg)}/commits?sha=${Uri.encodeComponent(cfg.branch)}&per_page=10');
     final res = await http.get(uri, headers: _headers(cfg));
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('GitHub commits error (${res.statusCode}): ${res.body}');
+      throw Exception('GitHub commits error (${res.statusCode})');
     }
     final list = jsonDecode(res.body) as List;
     return list.map((item) {
       final commit = item['commit'] as Map? ?? {};
       final author = commit['author'] as Map? ?? {};
+      final rawSha = (item['sha'] ?? '').toString();
       return GitHubCommit(
-        sha: (item['sha'] ?? '').toString().substring(0, (item['sha'] ?? '').toString().length.clamp(0, 7)),
+        sha: rawSha.substring(0, rawSha.length.clamp(0, 7)),
         message: (commit['message'] ?? '').toString().split('\n').first,
         author: (author['name'] ?? 'unknown').toString(),
-        date: (author['date'] ?? '').toString(),
       );
     }).toList();
   }
@@ -162,7 +160,7 @@ class GitHubService {
       body: jsonEncode({'ref': cfg.branch}),
     );
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Gagal memicu build (${res.statusCode}): ${res.body}');
+      throw Exception('Gagal memicu build (${res.statusCode})');
     }
   }
 
