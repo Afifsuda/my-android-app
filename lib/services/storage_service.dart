@@ -4,7 +4,6 @@ import '../models/ide_models.dart';
 
 class StorageService {
   static const _projectsKey = 'cloudide_projects_v1';
-  static const _lastProjectIdKey = 'cloudide_last_project_id_v1';
   static const _darkModeKey = 'cloudide_dark_mode_v1';
   static const _ghConfigKey = 'cloudide_github_config_v1';
 
@@ -26,8 +25,7 @@ class StorageService {
 
   Future<void> saveProjects(List<ProjectEntry> projects) async {
     final prefs = await SharedPreferences.getInstance();
-    final payload = jsonEncode(projects.map((p) => p.toJson()).toList());
-    await prefs.setString(_projectsKey, payload);
+    await prefs.setString(_projectsKey, jsonEncode(projects.map((p) => p.toJson()).toList()));
   }
 
   Future<void> upsertProject(ProjectEntry project) async {
@@ -39,8 +37,6 @@ class StorageService {
       list.insert(0, project);
     }
     await saveProjects(list);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_lastProjectIdKey, project.id);
   }
 
   Future<void> deleteProject(String id) async {
