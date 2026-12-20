@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build CloudIDE Flutter Native APK
 
 on:
   workflow_dispatch:
@@ -19,29 +19,46 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
-          gradle-version: '8.9'
-          cache-read-only: false
+          channel: 'stable'
+          cache: true
 
       - name: Restore Debug Keystore
         env:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           mkdir -p ~/.android
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Secret DEBUG_KEYSTORE_BASE64 belum diisi! Tambahkan secret tersebut di Settings > Secrets and variables > Actions agar APK selalu memakai kunci permanen dan bisa di-update tanpa uninstall."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+
+      - name: Ensure Gradle Wrapper 9.5.0
+        run: |
+          mkdir -p android/gradle/wrapper
+          cat << 'EOF' > android/gradle/wrapper/gradle-wrapper.properties
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.0-all.zip
+          EOF
+          cat android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Install Dependencies
+        run: flutter pub get
 
       - name: Build Release APK (arm64)
-        run: gradle assembleRelease --build-cache --no-daemon
+        run: flutter build apk --release --target-platform android-arm64 --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
 
       - name: Upload APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Release APK #${{ github.run_number }}
+          tag_name: ideflutter-build-${{ github.run_number }}
+          name: CloudIDE Flutter Native APK #${{ github.run_number }}
           make_latest: true
-          files: app/build/outputs/apk/release/app-release.apk
+          files: build/app/outputs/flutter-apk/app-release.apk
           generate_release_notes: true
