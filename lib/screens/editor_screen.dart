@@ -1,10 +1,12 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import '../models/ide_models.dart';
 import '../services/github_service.dart';
 import '../services/storage_service.dart';
 import '../services/syntax_highlighter.dart';
+import '../widgets/custom_ui.dart';
+import '../widgets/ide_icons.dart';
 
 class EditorScreen extends StatefulWidget {
   final ProjectEntry project;
@@ -27,34 +29,50 @@ class EditorScreen extends StatefulWidget {
 }
 
 class _EditorScreenState extends State<EditorScreen> {
-  final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _gh = GitHubService();
+  final _editorFocus = FocusNode();
+  final _editorScroll = ScrollController();
+  final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
 
   late Map<String, String> _files;
   late Set<String> _folders;
   late Set<String> _expanded;
   late List<String> _tabs;
   late String _activeFile;
-
   late SyntaxTextController _codeCtrl;
-  final _searchCtrl = TextEditingController();
-  final _editorScroll = ScrollController();
 
   final List<String> _undoStack = [];
   final List<String> _redoStack = [];
   bool _suppressHistory = false;
 
+  bool _drawerOpen = false;
   bool _searchOpen = false;
-  List<int> _searchMatches = [];
-  int _searchIdx = 0;
-
   bool _buildPanelOpen = false;
   bool _buildRunning = false;
+  bool _ghModalOpen = false;
+  bool _createModalOpen = false;
+  bool _createIsFolder = false;
+  final _createNameCtrl = TextEditingController();
+
   String _buildTitle = 'Build Console';
   String _buildLog = 'Siap menjalankan build via GitHub Actions.';
   String? _buildApkUrl;
 
+  String? _toastText;
+  Timer? _toastTimer;
+
+  List<int> _searchMatches = [];
+  int _searchIdx = 0;
+
   GitHubConfig _ghConfig = const GitHubConfig();
+  final _ghOwnerCtrl = TextEditingController();
+  final _ghRepoCtrl = TextEditingController();
+  final _ghBranchCtrl = TextEditingController();
+  final _ghTokenCtrl = TextEditingController();
+  bool _ghObscure = true;
+  bool _confirmReset = false;
+
   String? _pendingDeletePath;
   Timer? _deleteTimer;
 
@@ -91,21 +109,42 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   void dispose() {
+    _toastTimer?.cancel();
     _deleteTimer?.cancel();
     _codeCtrl.removeListener(_onCodeChanged);
     _codeCtrl.dispose();
-    _searchCtrl.dispose();
+    _editorFocus.dispose();
     _editorScroll.dispose();
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
+    _createNameCtrl.dispose();
+    _ghOwnerCtrl.dispose();
+    _ghRepoCtrl.dispose();
+    _ghBranchCtrl.dispose();
+    _ghTokenCtrl.dispose();
     super.dispose();
+  }
+
+  void _showToast(String text) {
+    _toastTimer?.cancel();
+    setState(() => _toastText = text);
+    _toastTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _toastText = null);
+    });
   }
 
   Future<void> _loadGh() async {
     final cfg = await widget.storage.loadGitHubConfig();
+    final effective = cfg.branch.isEmpty
+        ? GitHubConfig(owner: cfg.owner, repo: cfg.repo, branch: widget.project.branch, token: cfg.token)
+        : cfg;
     if (mounted) {
       setState(() {
-        _ghConfig = cfg.branch.isEmpty
-            ? GitHubConfig(owner: cfg.owner, repo: cfg.repo, branch: widget.project.branch, token: cfg.token)
-            : cfg;
+        _ghConfig = effective;
+        _ghOwnerCtrl.text = effective.owner;
+        _ghRepoCtrl.text = effective.repo;
+        _ghBranchCtrl.text = effective.branch;
+        _ghTokenCtrl.text = effective.token;
       });
     }
   }
@@ -142,11 +181,7 @@ class _EditorScreenState extends State<EditorScreen> {
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
     await widget.storage.upsertProject(updated);
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Perubahan disimpan'), duration: Duration(milliseconds: 1100)),
-      );
-    }
+    _showToast('Perubahan disimpan');
   }
 
   void _openFile(String path) {
@@ -200,9 +235,10 @@ class _EditorScreenState extends State<EditorScreen> {
   void _moveCursor(int delta) {
     final pos = (_codeCtrl.selection.baseOffset + delta).clamp(0, _codeCtrl.text.length);
     _codeCtrl.selection = TextSelection.collapsed(offset: pos);
+    _editorFocus.requestFocus();
   }
 
-  Future<void> _pasteFromClipboard() async {
+  Future<void> _pasteClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final txt = data?.text ?? '';
     if (txt.isEmpty || _activeFile.isEmpty) return;
@@ -236,58 +272,44 @@ class _EditorScreenState extends State<EditorScreen> {
 
   void _jumpToMatch(int i) {
     if (_searchMatches.isEmpty) return;
-    final idx = i % _searchMatches.length;
-    final start = _searchMatches[idx < 0 ? idx + _searchMatches.length : idx];
+    var idx = i % _searchMatches.length;
+    if (idx < 0) idx += _searchMatches.length;
+    final start = _searchMatches[idx];
     final end = start + _searchCtrl.text.length;
-    setState(() => _searchIdx = idx < 0 ? idx + _searchMatches.length : idx);
+    setState(() => _searchIdx = idx);
     _codeCtrl.selection = TextSelection(baseOffset: start, extentOffset: end);
   }
 
-  Future<void> _createItem({required bool isFolder, String parent = ''}) async {
-    final ctrl = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isFolder ? 'Folder Baru' : 'File Baru'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: isFolder ? 'nama_folder' : 'nama_file.dart',
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Buat')),
-        ],
-      ),
-    );
-    if (name == null || name.isEmpty) return;
-    final path = parent.isEmpty ? name : '$parent/$name';
+  void _openCreateModal(bool isFolder) {
+    _createNameCtrl.clear();
     setState(() {
-      if (isFolder) {
-        _folders.add(path);
-        _expanded.add(path);
+      _createIsFolder = isFolder;
+      _createModalOpen = true;
+    });
+  }
+
+  Future<void> _submitCreateItem() async {
+    final name = _createNameCtrl.text.trim();
+    if (name.isEmpty) return;
+    setState(() {
+      if (_createIsFolder) {
+        _folders.add(name);
+        _expanded.add(name);
       } else {
-        _files[path] = '';
-        _openFile(path);
+        _files[name] = '';
+        _openFile(name);
       }
+      _createModalOpen = false;
     });
     await _saveProject();
   }
 
-  void _confirmDeletePath(String path, {required bool isFolder}) {
+  void _confirmDeletePath(String path) {
     if (_pendingDeletePath == path) {
       _deleteTimer?.cancel();
       setState(() {
-        if (isFolder) {
-          _folders.removeWhere((f) => f == path || f.startsWith('$path/'));
-          _files.removeWhere((k, _) => k.startsWith('$path/'));
-          _tabs.removeWhere((t) => t.startsWith('$path/'));
-        } else {
-          _files.remove(path);
-          _tabs.remove(path);
-        }
+        _files.remove(path);
+        _tabs.remove(path);
         if (!_files.containsKey(_activeFile)) {
           _activeFile = _tabs.isNotEmpty ? _tabs.last : (_files.keys.isNotEmpty ? _files.keys.first : '');
           _suppressHistory = true;
@@ -306,143 +328,13 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  Future<void> _openGitHubModal() async {
-    final p = IdePalette(widget.darkMode);
-    final ownerCtrl = TextEditingController(text: _ghConfig.owner);
-    final repoCtrl = TextEditingController(text: _ghConfig.repo);
-    final branchCtrl = TextEditingController(text: _ghConfig.branch.isEmpty ? widget.project.branch : _ghConfig.branch);
-    final tokenCtrl = TextEditingController(text: _ghConfig.token);
-    bool obscure = true;
-    bool confirmReset = false;
-
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          backgroundColor: p.surface,
-          title: Text('Pengaturan GitHub', style: TextStyle(color: p.textStrong, fontSize: 16, fontWeight: FontWeight.w700)),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(controller: ownerCtrl, style: TextStyle(color: p.textStrong), decoration: InputDecoration(labelText: 'Owner', labelStyle: TextStyle(color: p.muted))),
-                TextField(controller: repoCtrl, style: TextStyle(color: p.textStrong), decoration: InputDecoration(labelText: 'Repository', labelStyle: TextStyle(color: p.muted))),
-                TextField(controller: branchCtrl, style: TextStyle(color: p.textStrong), decoration: InputDecoration(labelText: 'Branch', labelStyle: TextStyle(color: p.muted))),
-                TextField(
-                  controller: tokenCtrl,
-                  obscureText: obscure,
-                  style: TextStyle(color: p.textStrong),
-                  decoration: InputDecoration(
-                    labelText: 'Personal Access Token',
-                    labelStyle: TextStyle(color: p.muted),
-                    suffixIcon: IconButton(
-                      icon: Icon(obscure ? Icons.visibility_off : Icons.visibility, size: 18, color: p.muted),
-                      onPressed: () => setS(() => obscure = !obscure),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        final cfg = GitHubConfig(owner: ownerCtrl.text, repo: repoCtrl.text, branch: branchCtrl.text, token: tokenCtrl.text);
-                        if (!cfg.isValid) return;
-                        try {
-                          final pulled = await _gh.pullFiles(cfg);
-                          setState(() {
-                            _files = pulled;
-                            if (_files.isNotEmpty) _openFile(_files.keys.first);
-                          });
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Pull berhasil (${pulled.length} file)')));
-                          }
-                        } catch (e) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Pull gagal: $e')));
-                          }
-                        }
-                      },
-                      icon: const Icon(Icons.download_rounded, size: 16),
-                      label: const Text('Pull'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        final cfg = GitHubConfig(owner: ownerCtrl.text, repo: repoCtrl.text, branch: branchCtrl.text, token: tokenCtrl.text);
-                        if (!cfg.isValid) return;
-                        try {
-                          final commits = await _gh.fetchCommits(cfg);
-                          final summary = commits.map((c) => '${c.sha} • ${c.message} (${c.author})').join('\n');
-                          setState(() {
-                            _buildPanelOpen = true;
-                            _buildTitle = 'Commits (${cfg.branch})';
-                            _buildLog = summary.isEmpty ? 'Tidak ada commit.' : summary;
-                          });
-                          Navigator.pop(ctx);
-                        } catch (e) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal: $e')));
-                          }
-                        }
-                      },
-                      icon: const Icon(Icons.history_rounded, size: 16),
-                      label: const Text('Commits'),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        if (!confirmReset) {
-                          setS(() => confirmReset = true);
-                          return;
-                        }
-                        final tpl = findTemplate(widget.project.type);
-                        setState(() {
-                          _files = Map<String, String>.from(tpl.files);
-                          _folders = Set<String>.from(tpl.folders);
-                          _expanded = Set<String>.from(tpl.expandedFolders);
-                          _tabs = [tpl.defaultPath];
-                          _openFile(tpl.defaultPath);
-                        });
-                        _saveProject();
-                        Navigator.pop(ctx);
-                      },
-                      child: Text(confirmReset ? 'Tap lagi: Reset!' : 'Reset Template', style: TextStyle(color: p.danger)),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Tutup')),
-            ElevatedButton(
-              onPressed: () async {
-                final cfg = GitHubConfig(
-                  owner: ownerCtrl.text.trim(),
-                  repo: repoCtrl.text.trim(),
-                  branch: branchCtrl.text.trim(),
-                  token: tokenCtrl.text.trim(),
-                );
-                await widget.storage.saveGitHubConfig(cfg);
-                setState(() => _ghConfig = cfg);
-                Navigator.pop(ctx);
-              },
-              child: const Text('Simpan'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Future<void> _runBuild() async {
     await _saveProject();
     if (!_ghConfig.isValid) {
       setState(() {
         _buildPanelOpen = true;
         _buildTitle = 'Konfigurasi Belum Lengkap';
-        _buildLog = 'Isi Owner, Repository, dan Token di Pengaturan GitHub terlebih dahulu.';
+        _buildLog = 'Isi Owner, Repository, dan Token di pengaturan GitHub terlebih dahulu.';
       });
       return;
     }
@@ -452,14 +344,14 @@ class _EditorScreenState extends State<EditorScreen> {
       _buildRunning = true;
       _buildApkUrl = null;
       _buildTitle = 'Memulai Build...';
-      _buildLog = '1/3 Mengirim perubahan file ke branch ${_ghConfig.branch}...\n';
+      _buildLog = '1/3 Push file ke branch ${_ghConfig.branch}...\n';
     });
 
     try {
       await _gh.pushFiles(_ghConfig, _files, 'Update from CloudIDE Native Flutter');
-      setState(() => _buildLog += '2/3 Memicu workflow build-apk.yml...\n');
+      setState(() => _buildLog += '2/3 Memicu build-apk.yml...\n');
       await _gh.triggerWorkflow(_ghConfig);
-      setState(() => _buildLog += '3/3 Menunggu status build GitHub Actions...\n');
+      setState(() => _buildLog += '3/3 Memantau status build...\n');
 
       for (int i = 0; i < 6; i++) {
         await Future.delayed(const Duration(seconds: 4));
@@ -486,186 +378,320 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   Widget build(BuildContext context) {
     final p = IdePalette(widget.darkMode);
-    final lines = _codeCtrl.text.isEmpty ? 1 : '\n'.allMatches(_codeCtrl.text).length + 1;
+    final lineCount = _codeCtrl.text.isEmpty ? 1 : '\n'.allMatches(_codeCtrl.text).length + 1;
 
-    return Scaffold(
-      key: _scaffoldKey,
-      backgroundColor: p.bg,
-      drawer: _buildDrawer(p),
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(48),
-        child: Container(
-          color: p.surface,
-          child: SafeArea(
-            bottom: false,
-            child: Row(
+    return ColoredBox(
+      color: p.bg,
+      child: Stack(
+        children: [
+          // Main layout column
+          SafeArea(
+            child: Column(
               children: [
-                IconButton(
-                  icon: Icon(Icons.menu_rounded, color: p.textStrong, size: 22),
-                  onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-                ),
+                _buildTopBar(p),
+                Container(height: 1, color: p.border),
                 Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: _tabs.map((path) {
-                        final active = path == _activeFile;
-                        return GestureDetector(
-                          onTap: () => _openFile(path),
-                          child: Container(
-                            margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: active ? p.bg : Colors.transparent,
-                              borderRadius: BorderRadius.circular(10),
-                              border: active ? Border.all(color: p.border) : null,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _fileName(path),
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                                    color: active ? p.textStrong : p.muted,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                GestureDetector(
-                                  onTap: () => _closeTab(path),
-                                  child: Icon(Icons.close_rounded, size: 14, color: p.muted),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
+                  child: Stack(
+                    children: [
+                      _buildEditorBody(p, lineCount),
+                      if (_searchOpen)
+                        Positioned(
+                          top: 10,
+                          left: 12,
+                          right: 12,
+                          child: _buildSearchCapsule(p),
+                        ),
+                    ],
                   ),
                 ),
+                if (_buildPanelOpen) _buildConsolePanel(p),
+                _buildBottomDock(p),
               ],
             ),
           ),
-        ),
-      ),
-      body: Column(
-        children: [
-          Divider(height: 1, color: p.border),
-          if (_searchOpen) _buildSearchBar(p),
-          Expanded(
-            child: _activeFile.isEmpty
-                ? Center(
-                    child: Text('Pilih file dari File Explorer untuk mulai mengedit.', style: TextStyle(color: p.muted, fontSize: 13)),
-                  )
-                : SingleChildScrollView(
-                    controller: _editorScroll,
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          width: 44,
-                          padding: const EdgeInsets.only(right: 8, top: 8),
-                          color: p.bg,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: List.generate(
-                              lines,
-                              (i) => SizedBox(
-                                height: 22,
-                                child: Text(
-                                  '${i + 1}',
-                                  style: TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 12,
-                                    height: 22 / 12,
-                                    color: p.muted.withOpacity(0.7),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: SizedBox(
-                              width: 1200,
-                              child: TextField(
-                                controller: _codeCtrl,
-                                maxLines: null,
-                                keyboardType: TextInputType.multiline,
-                                style: TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 13.5,
-                                  height: 22 / 13.5,
-                                  color: p.text,
-                                ),
-                                decoration: const InputDecoration(
-                                  border: InputBorder.none,
-                                  contentPadding: EdgeInsets.fromLTRB(8, 8, 24, 80),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+
+          // Custom slide-over File Explorer drawer
+          if (_drawerOpen)
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () => setState(() => _drawerOpen = false),
+                child: ColoredBox(color: p.overlay),
+              ),
+            ),
+          AnimatedPositioned(
+            duration: const Duration(milliseconds: 210),
+            curve: Curves.easeOutCubic,
+            top: 0,
+            bottom: 0,
+            left: _drawerOpen ? 0 : -280,
+            width: 272,
+            child: _buildExplorerDrawer(p),
           ),
-          if (_buildPanelOpen) _buildConsolePanel(p),
-          _buildToolbar(p),
+
+          // Custom GitHub Settings Modal Overlay
+          if (_ghModalOpen) _buildGitHubModal(p),
+
+          // Custom Create File/Folder Modal Overlay
+          if (_createModalOpen) _buildCreateModal(p),
+
+          // Custom Floating Toast Pill
+          if (_toastText != null)
+            Positioned(
+              bottom: 72,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: p.textStrong,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    _toastText!,
+                    style: TextStyle(color: p.bg, fontSize: 12, fontWeight: FontWeight.w600, decoration: TextDecoration.none),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildDrawer(IdePalette p) {
+  Widget _buildTopBar(IdePalette p) {
+    return Container(
+      height: 46,
+      color: p.surface,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Row(
+        children: [
+          CustomIconBtn(
+            icon: 'menu',
+            color: p.textStrong,
+            size: 34,
+            iconSize: 18,
+            onTap: () => setState(() => _drawerOpen = !_drawerOpen),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: _tabs.map((path) {
+                  final active = path == _activeFile;
+                  return GestureDetector(
+                    onTap: () => _openFile(path),
+                    child: Container(
+                      margin: const EdgeInsets.only(right: 5),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: active ? p.bg : const Color(0x00000000),
+                        borderRadius: BorderRadius.circular(9),
+                        border: active ? Border.all(color: p.border) : null,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _fileName(path),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                              color: active ? p.textStrong : p.muted,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          GestureDetector(
+                            onTap: () => _closeTab(path),
+                            child: IdeIcon('close', size: 12, color: p.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEditorBody(IdePalette p, int lineCount) {
+    if (_activeFile.isEmpty) {
+      return Center(
+        child: Text(
+          'Pilih file dari File Explorer untuk mulai mengedit.',
+          style: TextStyle(color: p.muted, fontSize: 12.5, decoration: TextDecoration.none),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onTap: () => _editorFocus.requestFocus(),
+      child: SingleChildScrollView(
+        controller: _editorScroll,
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 44,
+              padding: const EdgeInsets.only(right: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: List.generate(
+                  lineCount,
+                  (i) => SizedBox(
+                    height: 22,
+                    child: Text(
+                      '${i + 1}',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        height: 22 / 12,
+                        color: p.subtle,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  width: 1400,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 6, right: 28, bottom: 96),
+                    child: EditableText(
+                      controller: _codeCtrl,
+                      focusNode: _editorFocus,
+                      maxLines: null,
+                      keyboardType: TextInputType.multiline,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 13.5,
+                        height: 22 / 13.5,
+                        color: p.text,
+                        decoration: TextDecoration.none,
+                      ),
+                      cursorColor: p.textStrong,
+                      backgroundCursorColor: p.accentSoft,
+                      selectionColor: p.selection,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchCapsule(IdePalette p) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: p.border),
+        boxShadow: [
+          BoxShadow(
+            color: Color(widget.darkMode ? 0x55000000 : 0x180F172A),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          IdeIcon('search', size: 15, color: p.muted),
+          const SizedBox(width: 8),
+          Expanded(
+            child: EditableText(
+              controller: _searchCtrl,
+              focusNode: _searchFocus,
+              autofocus: true,
+              maxLines: 1,
+              style: TextStyle(fontSize: 12.5, color: p.textStrong, decoration: TextDecoration.none),
+              cursorColor: p.accent,
+              backgroundCursorColor: p.accentSoft,
+              selectionColor: p.selection,
+              onChanged: _updateSearch,
+            ),
+          ),
+          Text(
+            _searchMatches.isEmpty ? '0/0' : '${_searchIdx + 1}/${_searchMatches.length}',
+            style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: p.muted, decoration: TextDecoration.none),
+          ),
+          const SizedBox(width: 4),
+          CustomIconBtn(icon: 'chevron_up', color: p.textStrong, size: 26, iconSize: 14, onTap: () => _jumpToMatch(_searchIdx - 1)),
+          CustomIconBtn(icon: 'chevron_down', color: p.textStrong, size: 26, iconSize: 14, onTap: () => _jumpToMatch(_searchIdx + 1)),
+          CustomIconBtn(icon: 'close', color: p.muted, size: 26, iconSize: 14, onTap: () => setState(() => _searchOpen = false)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExplorerDrawer(IdePalette p) {
     final paths = _files.keys.toList()..sort();
-    return Drawer(
-      backgroundColor: p.surface,
+    return Container(
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border(right: BorderSide(color: p.border)),
+      ),
       child: SafeArea(
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 8, 8),
+              padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
               child: Row(
                 children: [
                   Expanded(
-                    child: InkWell(
+                    child: GestureDetector(
                       onTap: () {
-                        Navigator.pop(context);
+                        setState(() => _drawerOpen = false);
                         widget.onBackToPicker();
                       },
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Row(
-                          children: [
-                            Icon(Icons.swap_horiz_rounded, color: p.accent, size: 18),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                widget.project.appName,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: p.textStrong),
-                              ),
+                      child: Row(
+                        children: [
+                          IdeIcon('swap', size: 16, color: p.accent),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              widget.project.appName,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.textStrong, decoration: TextDecoration.none),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  IconButton(
-                    icon: Icon(widget.darkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded, size: 18, color: p.muted),
-                    onPressed: widget.onToggleDark,
+                  CustomIconBtn(
+                    icon: widget.darkMode ? 'sun' : 'moon',
+                    color: p.muted,
+                    size: 30,
+                    iconSize: 15,
+                    onTap: widget.onToggleDark,
                   ),
-                  IconButton(
-                    icon: Icon(Icons.settings_rounded, size: 18, color: p.muted),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _openGitHubModal();
+                  CustomIconBtn(
+                    icon: 'settings',
+                    color: p.muted,
+                    size: 30,
+                    iconSize: 15,
+                    onTap: () {
+                      setState(() {
+                        _drawerOpen = false;
+                        _confirmReset = false;
+                        _ghModalOpen = true;
+                      });
                     },
                   ),
                 ],
@@ -676,57 +702,92 @@ class _EditorScreenState extends State<EditorScreen> {
               child: Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => _createItem(isFolder: false),
-                      icon: const Icon(Icons.note_add_outlined, size: 15),
-                      label: const Text('File', style: TextStyle(fontSize: 12)),
+                    child: CustomButton(
+                      label: 'File',
+                      icon: 'file_plus',
+                      bg: p.bg,
+                      fg: p.textStrong,
+                      borderColor: p.border,
+                      fontSize: 11.5,
+                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      radius: 9,
+                      expand: true,
+                      onTap: () => _openCreateModal(false),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => _createItem(isFolder: true),
-                      icon: const Icon(Icons.create_new_folder_outlined, size: 15),
-                      label: const Text('Folder', style: TextStyle(fontSize: 12)),
+                    child: CustomButton(
+                      label: 'Folder',
+                      icon: 'folder',
+                      bg: p.bg,
+                      fg: p.textStrong,
+                      borderColor: p.border,
+                      fontSize: 11.5,
+                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      radius: 9,
+                      expand: true,
+                      onTap: () => _openCreateModal(true),
                     ),
                   ),
                 ],
               ),
             ),
-            Divider(color: p.border, height: 16),
+            const SizedBox(height: 10),
+            Container(height: 1, color: p.border),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                children: [
-                  ...paths.map((path) {
-                    final active = path == _activeFile;
-                    final pendingDel = _pendingDeletePath == path;
-                    return ListTile(
-                      dense: true,
-                      selected: active,
-                      selectedTileColor: p.accent.withOpacity(0.12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      leading: Icon(Icons.description_outlined, size: 16, color: active ? p.accent : p.muted),
-                      title: Text(
-                        path,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: active ? p.textStrong : p.text),
-                      ),
-                      onTap: () {
-                        _openFile(path);
-                        Navigator.pop(context);
-                      },
-                      trailing: IconButton(
-                        icon: Icon(
-                          pendingDel ? Icons.warning_amber_rounded : Icons.delete_outline_rounded,
-                          size: 16,
-                          color: pendingDel ? p.danger : p.muted,
+                padding: const EdgeInsets.all(8),
+                children: paths.map((path) {
+                  final active = path == _activeFile;
+                  final pending = _pendingDeletePath == path;
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 3),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: active ? p.accentSoft : const Color(0x00000000),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              _openFile(path);
+                              setState(() => _drawerOpen = false);
+                            },
+                            child: Row(
+                              children: [
+                                IdeIcon('file', size: 14, color: active ? p.accent : p.muted),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    path,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: active ? FontWeight.w700 : FontWeight.w400,
+                                      color: active ? p.textStrong : p.text,
+                                      decoration: TextDecoration.none,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                        onPressed: () => _confirmDeletePath(path, isFolder: false),
-                      ),
-                    );
-                  }),
-                ],
+                        CustomIconBtn(
+                          icon: 'trash',
+                          color: pending ? p.danger : p.subtle,
+                          size: 26,
+                          iconSize: 13,
+                          onTap: () => _confirmDeletePath(path),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
               ),
             ),
           ],
@@ -735,45 +796,9 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  Widget _buildSearchBar(IdePalette p) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      color: p.surfaceAlt,
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              controller: _searchCtrl,
-              autofocus: true,
-              style: TextStyle(fontSize: 13, color: p.textStrong),
-              decoration: InputDecoration(
-                hintText: 'Cari di file aktif...',
-                hintStyle: TextStyle(color: p.muted, fontSize: 12),
-                isDense: true,
-                border: InputBorder.none,
-              ),
-              onChanged: _updateSearch,
-            ),
-          ),
-          Text(
-            _searchMatches.isEmpty ? '0/0' : '${_searchIdx + 1}/${_searchMatches.length}',
-            style: TextStyle(fontSize: 11, color: p.muted),
-          ),
-          IconButton(icon: const Icon(Icons.keyboard_arrow_up, size: 18), onPressed: () => _jumpToMatch(_searchIdx - 1)),
-          IconButton(icon: const Icon(Icons.keyboard_arrow_down, size: 18), onPressed: () => _jumpToMatch(_searchIdx + 1)),
-          IconButton(
-            icon: const Icon(Icons.close, size: 18),
-            onPressed: () => setState(() => _searchOpen = false),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildConsolePanel(IdePalette p) {
     return Container(
-      height: 170,
-      width: double.infinity,
+      height: 165,
       decoration: BoxDecoration(
         color: p.surface,
         border: Border(top: BorderSide(color: p.border)),
@@ -781,7 +806,7 @@ class _EditorScreenState extends State<EditorScreen> {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: Row(
               children: [
                 Container(
@@ -793,37 +818,50 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Expanded(child: Text(_buildTitle, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textStrong))),
+                Expanded(
+                  child: Text(_buildTitle, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textStrong, decoration: TextDecoration.none)),
+                ),
                 if (_buildApkUrl != null)
-                  IconButton(
-                    icon: Icon(Icons.download_rounded, size: 18, color: p.accent),
-                    tooltip: 'Salin Link APK',
-                    onPressed: () {
+                  CustomIconBtn(
+                    icon: 'download',
+                    color: p.accent,
+                    size: 28,
+                    iconSize: 15,
+                    onTap: () {
                       Clipboard.setData(ClipboardData(text: _buildApkUrl!));
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link APK disalin')));
+                      _showToast('Link APK disalin');
                     },
                   ),
-                IconButton(
-                  icon: Icon(Icons.copy_rounded, size: 16, color: p.muted),
-                  onPressed: () {
+                CustomIconBtn(
+                  icon: 'copy',
+                  color: p.muted,
+                  size: 28,
+                  iconSize: 14,
+                  onTap: () {
                     Clipboard.setData(ClipboardData(text: _buildLog));
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Log disalin')));
+                    _showToast('Log disalin');
                   },
                 ),
-                IconButton(
-                  icon: Icon(Icons.close_rounded, size: 18, color: p.muted),
-                  onPressed: () => setState(() => _buildPanelOpen = false),
+                CustomIconBtn(
+                  icon: 'close',
+                  color: p.muted,
+                  size: 28,
+                  iconSize: 14,
+                  onTap: () => setState(() => _buildPanelOpen = false),
                 ),
               ],
             ),
           ),
-          Divider(height: 1, color: p.border),
+          Container(height: 1, color: p.border),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(10),
-              child: SelectableText(
-                _buildLog,
-                style: TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: p.text),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: Text(
+                  _buildLog,
+                  style: TextStyle(fontFamily: 'monospace', fontSize: 11, color: p.text, decoration: TextDecoration.none),
+                ),
               ),
             ),
           ),
@@ -832,43 +870,276 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  Widget _buildToolbar(IdePalette p) {
+  Widget _buildBottomDock(IdePalette p) {
     return Container(
       decoration: BoxDecoration(
         color: p.surface,
         border: Border(top: BorderSide(color: p.border)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              _toolBtn(p, Icons.content_paste_rounded, 'Paste', _pasteFromClipboard),
-              _toolBtn(p, Icons.undo_rounded, 'Undo', _undo),
-              _toolBtn(p, Icons.redo_rounded, 'Redo', _redo),
-              _toolBtn(p, Icons.search_rounded, 'Cari', () => setState(() => _searchOpen = !_searchOpen)),
-              _toolBtn(p, Icons.chevron_left_rounded, 'Kiri', () => _moveCursor(-1)),
-              _toolBtn(p, Icons.chevron_right_rounded, 'Kanan', () => _moveCursor(1)),
-              _toolBtn(p, Icons.save_rounded, 'Simpan', _saveProject),
-              _toolBtn(p, Icons.play_arrow_rounded, 'Run Build', _runBuild, color: p.success),
-              _toolBtn(p, Icons.close_rounded, 'Tutup Tab', () {
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            CustomIconBtn(icon: 'paste', color: p.textStrong, onTap: _pasteClipboard),
+            CustomIconBtn(icon: 'undo', color: p.textStrong, onTap: _undo),
+            CustomIconBtn(icon: 'redo', color: p.textStrong, onTap: _redo),
+            CustomIconBtn(icon: 'search', color: _searchOpen ? p.accent : p.textStrong, onTap: () => setState(() => _searchOpen = !_searchOpen)),
+            CustomIconBtn(icon: 'chevron_left', color: p.textStrong, onTap: () => _moveCursor(-1)),
+            CustomIconBtn(icon: 'chevron_right', color: p.textStrong, onTap: () => _moveCursor(1)),
+            CustomIconBtn(icon: 'save', color: p.accent, onTap: _saveProject),
+            CustomIconBtn(icon: 'play', color: p.success, bg: p.success.withOpacity(0.12), onTap: _runBuild),
+            CustomIconBtn(
+              icon: 'close',
+              color: p.danger,
+              onTap: () {
                 if (_activeFile.isNotEmpty) _closeTab(_activeFile);
-              }, color: p.danger),
-            ],
-          ),
+              },
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _toolBtn(IdePalette p, IconData icon, String tip, VoidCallback onTap, {Color? color}) {
-    return IconButton(
-      onPressed: onTap,
-      tooltip: tip,
-      icon: Icon(icon, size: 20, color: color ?? p.textStrong),
-      visualDensity: VisualDensity.compact,
+  Widget _buildGitHubModal(IdePalette p) {
+    return Positioned.fill(
+      child: Stack(
+        children: [
+          GestureDetector(
+            onTap: () => setState(() => _ghModalOpen = false),
+            child: ColoredBox(color: p.overlay),
+          ),
+          Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(18),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: p.border),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text('Pengaturan GitHub', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textStrong, decoration: TextDecoration.none)),
+                          ),
+                          CustomIconBtn(
+                            icon: 'close',
+                            color: p.muted,
+                            size: 28,
+                            iconSize: 15,
+                            onTap: () => setState(() => _ghModalOpen = false),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      CustomInput(label: 'Owner', controller: _ghOwnerCtrl, palette: p, monospace: true),
+                      const SizedBox(height: 8),
+                      CustomInput(label: 'Repository', controller: _ghRepoCtrl, palette: p, monospace: true),
+                      const SizedBox(height: 8),
+                      CustomInput(label: 'Branch', controller: _ghBranchCtrl, palette: p, monospace: true),
+                      const SizedBox(height: 8),
+                      CustomInput(
+                        label: 'Personal Access Token',
+                        controller: _ghTokenCtrl,
+                        palette: p,
+                        obscureText: _ghObscure,
+                        monospace: true,
+                        trailing: CustomIconBtn(
+                          icon: 'eye',
+                          color: _ghObscure ? p.muted : p.accent,
+                          size: 24,
+                          iconSize: 14,
+                          onTap: () => setState(() => _ghObscure = !_ghObscure),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          CustomButton(
+                            label: 'Pull',
+                            icon: 'download',
+                            bg: p.bg,
+                            fg: p.textStrong,
+                            borderColor: p.border,
+                            fontSize: 11.5,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            onTap: () async {
+                              final cfg = GitHubConfig(owner: _ghOwnerCtrl.text, repo: _ghRepoCtrl.text, branch: _ghBranchCtrl.text, token: _ghTokenCtrl.text);
+                              if (!cfg.isValid) return;
+                              try {
+                                final pulled = await _gh.pullFiles(cfg);
+                                setState(() {
+                                  _files = pulled;
+                                  if (_files.isNotEmpty) _openFile(_files.keys.first);
+                                });
+                                _showToast('Pull berhasil (${pulled.length} file)');
+                              } catch (e) {
+                                _showToast('Pull gagal');
+                              }
+                            },
+                          ),
+                          CustomButton(
+                            label: 'Commits',
+                            icon: 'history',
+                            bg: p.bg,
+                            fg: p.textStrong,
+                            borderColor: p.border,
+                            fontSize: 11.5,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            onTap: () async {
+                              final cfg = GitHubConfig(owner: _ghOwnerCtrl.text, repo: _ghRepoCtrl.text, branch: _ghBranchCtrl.text, token: _ghTokenCtrl.text);
+                              if (!cfg.isValid) return;
+                              try {
+                                final commits = await _gh.fetchCommits(cfg);
+                                setState(() {
+                                  _ghModalOpen = false;
+                                  _buildPanelOpen = true;
+                                  _buildTitle = 'Commits (${cfg.branch})';
+                                  _buildLog = commits.map((c) => '${c.sha} • ${c.message} (${c.author})').join('\n');
+                                });
+                              } catch (_) {
+                                _showToast('Gagal memuat commit');
+                              }
+                            },
+                          ),
+                          CustomButton(
+                            label: _confirmReset ? 'Tap lagi: Reset!' : 'Reset',
+                            bg: p.danger.withOpacity(0.12),
+                            fg: p.danger,
+                            fontSize: 11.5,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            onTap: () {
+                              if (!_confirmReset) {
+                                setState(() => _confirmReset = true);
+                                return;
+                              }
+                              final tpl = findTemplate(widget.project.type);
+                              setState(() {
+                                _files = Map<String, String>.from(tpl.files);
+                                _folders = Set<String>.from(tpl.folders);
+                                _expanded = Set<String>.from(tpl.expandedFolders);
+                                _tabs = [tpl.defaultPath];
+                                _openFile(tpl.defaultPath);
+                                _ghModalOpen = false;
+                                _confirmReset = false;
+                              });
+                              _saveProject();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      CustomButton(
+                        label: 'Simpan Konfigurasi',
+                        bg: p.accent,
+                        fg: const Color(0xFFFFFFFF),
+                        expand: true,
+                        onTap: () async {
+                          final cfg = GitHubConfig(
+                            owner: _ghOwnerCtrl.text.trim(),
+                            repo: _ghRepoCtrl.text.trim(),
+                            branch: _ghBranchCtrl.text.trim(),
+                            token: _ghTokenCtrl.text.trim(),
+                          );
+                          await widget.storage.saveGitHubConfig(cfg);
+                          setState(() {
+                            _ghConfig = cfg;
+                            _ghModalOpen = false;
+                          });
+                          _showToast('Konfigurasi GitHub disimpan');
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCreateModal(IdePalette p) {
+    return Positioned.fill(
+      child: Stack(
+        children: [
+          GestureDetector(
+            onTap: () => setState(() => _createModalOpen = false),
+            child: ColoredBox(color: p.overlay),
+          ),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 340),
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: p.border),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        _createIsFolder ? 'Folder Baru' : 'File Baru',
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textStrong, decoration: TextDecoration.none),
+                      ),
+                      const SizedBox(height: 10),
+                      CustomInput(
+                        controller: _createNameCtrl,
+                        palette: p,
+                        autofocus: true,
+                        hint: _createIsFolder ? 'nama_folder' : 'lib/screen_baru.dart',
+                        monospace: true,
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: CustomButton(
+                              label: 'Batal',
+                              bg: p.bg,
+                              fg: p.muted,
+                              borderColor: p.border,
+                              expand: true,
+                              onTap: () => setState(() => _createModalOpen = false),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: CustomButton(
+                              label: 'Buat',
+                              bg: p.accent,
+                              fg: const Color(0xFFFFFFFF),
+                              expand: true,
+                              onTap: _submitCreateItem,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
