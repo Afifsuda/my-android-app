@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'models/ide_models.dart';
 import 'screens/editor_screen.dart';
 import 'screens/start_screen.dart';
@@ -45,14 +45,26 @@ class _CloudIdeAppState extends State<CloudIdeApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    final p = IdePalette(_darkMode);
+    return WidgetsApp(
       title: 'CloudIDE',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        brightness: _darkMode ? Brightness.dark : Brightness.light,
-        useMaterial3: true,
-        colorSchemeSeed: const Color(0xFF2563EB),
-      ),
+      color: p.accent,
+      pageRouteBuilder: <T>(RouteSettings settings, WidgetBuilder builder) {
+        return PageRouteBuilder<T>(
+          settings: settings,
+          pageBuilder: (ctx, a1, a2) => builder(ctx),
+        );
+      },
+      builder: (context, child) {
+        return Directionality(
+          textDirection: TextDirection.ltr,
+          child: DefaultTextStyle(
+            style: TextStyle(color: p.text, fontSize: 13, decoration: TextDecoration.none),
+            child: child ?? const SizedBox.shrink(),
+          ),
+        );
+      },
       home: _activeProject == null
           ? StartScreen(
               darkMode: _darkMode,
@@ -77,15 +89,17 @@ class CrashLogScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      home: Scaffold(
-        backgroundColor: const Color(0xFF1F2428),
-        appBar: AppBar(title: const Text('CloudIDE Crash Log')),
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: SelectableText(
-            log,
-            style: const TextStyle(color: Colors.redAccent, fontFamily: 'monospace', fontSize: 12),
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: ColoredBox(
+        color: const Color(0xFF1F2428),
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              'CloudIDE Crash Log\n\n$log',
+              style: const TextStyle(color: Color(0xFFFF6B6B), fontFamily: 'monospace', fontSize: 12, decoration: TextDecoration.none),
+            ),
           ),
         ),
       ),
