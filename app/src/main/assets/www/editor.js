@@ -1533,7 +1533,11 @@ async function ensureDirPermission(handle) {
 async function writeSingleFileToHandle(dirHandle, relativePath, content) {
   if (dirHandle && dirHandle.isAndroidBridge) {
     if (window.AndroidBridge && typeof window.AndroidBridge.writeFile === 'function') {
-      window.AndroidBridge.writeFile(relativePath, String(content ?? ''));
+      const ok = window.AndroidBridge.writeFile(relativePath, String(content ?? ''));
+      if (!ok) {
+        const detail = typeof window.AndroidBridge.getLastError === 'function' ? window.AndroidBridge.getLastError() : '';
+        throw new Error(detail || `Gagal menulis ${relativePath}`);
+      }
     }
     return;
   }
