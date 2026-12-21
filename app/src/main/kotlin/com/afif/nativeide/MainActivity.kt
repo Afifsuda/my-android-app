@@ -77,9 +77,7 @@ class MainActivity : Activity() {
         TemplateDef("kotlin", "Umum", "Kotlin", "main", "MyAndroidApp", "com.example.app", "projects/umum", "#2563EB"),
         TemplateDef("flutter", "Flutter", "Flutter", "flutter", "MyFlutterApp", "com.example.my_flutter_app", "projects/flutter", "#0EA5E9"),
         TemplateDef("rust", "Rust", "Rust", "rust", "MyRustApp", "com.example.rustapp", "projects/rust", "#F97316"),
-        TemplateDef("web", "Web", "Web", "web", "MyWebApp", "com.example.webapp", "projects/web", "#10B981"),
-        TemplateDef("webviewide", "Build CloudIDE APK", "WebViewIDE", "webviewide", "CloudIDE", "com.afif.cloudide", "projects/webviewide", "#4F46E5"),
-        TemplateDef("kotlinrustide", "Build Native IDE APK (Kotlin + Rust)", "NativeIDE", "nativeide", "CloudIDE Native", "com.afif.nativeide", "projects/nativeide", "#4F46E5")
+        TemplateDef("web", "Web", "Web", "web", "MyWebApp", "com.example.webapp", "projects/web", "#10B981")
     )
 
     private var isDark = false
@@ -527,14 +525,7 @@ class MainActivity : Activity() {
         stepTemplatesView.addView(row2, lpMatchWrap(0, 0, 0, 8))
 
         // Full-width Indigo cards: Build CloudIDE APK & Build Native IDE APK (Kotlin + Rust)
-        stepTemplatesView.addView(
-            buildWideTemplateTile(templates[4], "webviewide • bungkus seluruh IDE jadi APK"),
-            lpMatchWrap(0, 0, 0, 8)
-        )
-        stepTemplatesView.addView(
-            buildWideTemplateTile(templates[5], "nativeide • UI Kotlin native + core Rust JNI"),
-            lpMatchWrap(0, 0, 0, 0)
-        )
+        // Template wrapper APK disembunyikan saat berjalan di dalam NativeIDE APK
     }
 
     private fun buildTemplateIconView(templateId: String, sizeDp: Int): ImageView {
@@ -882,6 +873,7 @@ class MainActivity : Activity() {
                 val filesObj = obj.optJSONObject("files") ?: JSONObject()
                 filesObj.put(path, content)
                 obj.put("files", filesObj)
+                if (activeTreeUriStr.isNotEmpty()) obj.put("treeUri", activeTreeUriStr)
                 obj.put("updatedAt", System.currentTimeMillis())
                 saveProjects(arr)
                 return
@@ -925,6 +917,7 @@ class MainActivity : Activity() {
             .put("location", loc)
             .put("branch", branch)
             .put("minSdk", minSdk)
+            .put("treeUri", activeTreeUriStr)
             .put("updatedAt", System.currentTimeMillis())
             .put("files", filesJson)
 
@@ -932,7 +925,11 @@ class MainActivity : Activity() {
         arr.put(entry)
         saveProjects(arr)
 
+        val pickedUriOnCreate = activeTreeUriStr
         enterEditorForProject(entry)
+        if (pickedUriOnCreate.isNotEmpty()) {
+            syncAllFilesToSaf(pickedUriOnCreate)
+        }
     }
 
     private fun renderSavedProjectsList() {
@@ -1150,13 +1147,19 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
         editorRow.addView(divider, LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT))
-        editorRow.addView(codeEditor, LinearLayout.LayoutParams(
+        hScroll.addView(codeEditor, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.MATCH_PARENT
-        ).apply { weight = 1f })
-
-        hScroll.addView(editorRow)
-        vScroll.addView(hScroll)
+        ))
+        editorRow.addView(hScroll, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            1f
+        ))
+        vScroll.addView(editorRow, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
         editorScreen.addView(vScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -3034,6 +3037,71 @@ class MainActivity : Activity() {
                 Toast.makeText(this, apkUrl, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun syncAllFilesToSaf(treeUriStr: String) {
+        if (treeUriStr.isEmpty()) return
+        val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+        if (files.isEmpty()) return
+        val snapshot = files.map { it to NativeCore.nativeReadFile(it) }
+        Thread {
+            var synced = 0
+            try {
+                val treeUri = Uri.parse(treeUriStr)
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+
+                fun findChild(parentUri: Uri, name: String): Uri? {
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                        treeUri,
+                        DocumentsContract.getDocumentId(parentUri)
+                    )
+                    contentResolver.query(
+                        childrenUri,
+                        arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                        null, null, null
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            if (c.getString(1) == name) {
+                                return DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0))
+                            }
+                        }
+                    }
+                    return null
+                }
+
+                for ((relPath, content) in snapshot) {
+                    val parts = relPath.split('/').filter { it.isNotBlank() }
+                    if (parts.isEmpty()) continue
+                    var parentUri = rootDocUri
+                    var ok = true
+                    for (i in 0 until parts.size - 1) {
+                        val dirName = parts[i]
+                        val existingDir = findChild(parentUri, dirName)
+                        parentUri = existingDir ?: DocumentsContract.createDocument(
+                            contentResolver, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, dirName
+                        ) ?: run { ok = false; break; parentUri }
+                        if (!ok) break
+                    }
+                    if (!ok) continue
+                    val fileName = parts.last()
+                    val existingFile = findChild(parentUri, fileName)
+                    val targetUri = existingFile ?: DocumentsContract.createDocument(
+                        contentResolver, parentUri, "text/plain", fileName
+                    ) ?: continue
+                    contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                    }
+                    synced++
+                }
+            } catch (_: Exception) {}
+            val done = synced
+            uiHandler.post {
+                if (done > 0) {
+                    Toast.makeText(this, "✓ $done file tersimpan ke folder pilihan", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     private fun syncSingleFileToSaf(relPath: String, content: String) {
