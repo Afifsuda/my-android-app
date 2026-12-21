@@ -1,6 +1,10 @@
 package com.afif.nativeide
 
 import android.app.Activity
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.EditorInfo
+import android.text.TextUtils
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -71,6 +75,13 @@ class MainActivity : Activity() {
     private var activeBadge = "NativeIDE"
     private var activeProjectName = "MyNativeProject"
     private val dirtyPaths = mutableSetOf<String>()
+    private val projectFolders = mutableSetOf<String>()
+    private val expandedFolders = mutableSetOf<String>()
+    private var creatingItemParent: String? = null
+    private var creatingItemType: String = "file"
+    private var renamingPath: String? = null
+    private var renamingType: String = "file"
+    private lateinit var expThemeIconView: ImageView
     private lateinit var projectBadgeBtn: TextView
     private var activePath = "src/lib.rs"
     private var openTabs = mutableListOf("src/lib.rs")
@@ -950,6 +961,22 @@ class MainActivity : Activity() {
         val firstPath = loadProjectIntoRust(entry.optJSONObject("files"), activeTemplateId, activeProjectName, pkg)
 
         dirtyPaths.clear()
+        projectFolders.clear()
+        expandedFolders.clear()
+        creatingItemParent = null
+        renamingPath = null
+        val loadedFiles = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+        for (fp in loadedFiles) {
+            val parts = fp.split('/')
+            if (parts.size > 1) {
+                var acc = ""
+                for (i in 0 until parts.size - 1) {
+                    acc = if (acc.isEmpty()) parts[i] else "$acc/${parts[i]}"
+                    projectFolders.add(acc)
+                    expandedFolders.add(acc)
+                }
+            }
+        }
         openTabs.clear()
         openTabs.add(firstPath)
         activePath = firstPath
@@ -1086,53 +1113,90 @@ class MainActivity : Activity() {
             Gravity.TOP
         ))
 
-        // Floating File Explorer Drawer
+        // Floating File Explorer Drawer (exact 1:1 match index.html #file-explorer)
         explorerDrawer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(bgCard(), borderColor(), 16, 1)
-            elevation = dp(6).toFloat()
+            elevation = dp(10).toFloat()
             visibility = View.GONE
         }
         val explorerHead = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(10), dp(10))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         projectLabel = TextView(this).apply {
             text = activeProjectName.uppercase()
-            textSize = 11.5f
+            textSize = 12f
+            letterSpacing = 0.025f
             setTypeface(null, Typeface.BOLD)
             setTextColor(textPrimary())
-        }
-        val addFileBtn = TextView(this).apply {
-            text = "+ File"
-            textSize = 11f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(accentBlueText())
-            background = roundedBox(accentBlueSoft(), accentBlueSoft(), 999, 0)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            setOnClickListener { createNewRustFile() }
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
         }
         projectBadgeBtn = TextView(this).apply {
             text = activeBadge
-            textSize = 9.5f
+            textSize = 9f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(accentBlueText())
-            background = roundedBox(accentBlueSoft(), accentBlueBorder(), 999, 1)
+            setTextColor(if (isDark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB"))
+            background = roundedBox(
+                accentBlueSoft(),
+                if (isDark) Color.parseColor("#4D3B82F6") else Color.parseColor("#DBEAFE"),
+                999,
+                1
+            )
             setPadding(dp(6), dp(2), dp(6), dp(2))
+            isSingleLine = true
             setOnClickListener { showStartMenuStep("home") }
         }
         val headLeft = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(projectLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
-            addView(projectBadgeBtn)
+            addView(projectLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            addView(projectBadgeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        explorerHead.addView(headLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        explorerHead.addView(addFileBtn)
+        val headActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val headerIconTint = if (isDark) Color.parseColor("#768390") else Color.parseColor("#64748B")
+        fun makeHeaderIconBtn(resId: Int, desc: String, onClick: () -> Unit): Pair<FrameLayout, ImageView> {
+            val wrap = FrameLayout(this).apply {
+                contentDescription = desc
+                setOnClickListener { onClick() }
+            }
+            val iv = ImageView(this).apply {
+                setImageResource(resId)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setColorFilter(headerIconTint, PorterDuff.Mode.SRC_IN)
+            }
+            wrap.addView(iv, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+            headActions.addView(wrap, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(2) })
+            return Pair(wrap, iv)
+        }
+        val (_, themeIv) = makeHeaderIconBtn(
+            if (isDark) R.drawable.ex_sun else R.drawable.ex_moon,
+            "Toggle Dark Mode"
+        ) { toggleTheme() }
+        expThemeIconView = themeIv
+        makeHeaderIconBtn(R.drawable.ex_gear, "Pengaturan GitHub") {
+            Toast.makeText(this, "Pengaturan GitHub segera hadir di mode Native", Toast.LENGTH_SHORT).show()
+        }
+        makeHeaderIconBtn(R.drawable.ex_file_plus, "File Baru di Root") {
+            startCreateItem("", "file")
+        }
+        makeHeaderIconBtn(R.drawable.ex_folder_plus, "Folder Baru di Root") {
+            startCreateItem("", "folder")
+        }
+        explorerHead.addView(headLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        explorerHead.addView(headActions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        val expDivider = View(this).apply { setBackgroundColor(borderColor()) }
-        val expScroll = ScrollView(this)
+        val expDivider = View(this).apply {
+            setBackgroundColor(if (isDark) Color.parseColor("#373E47") else Color.parseColor("#F1F5F9"))
+        }
+        val expScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+        }
         fileTreeContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -1144,12 +1208,12 @@ class MainActivity : Activity() {
         explorerDrawer.addView(expScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         editorScreen.addView(explorerDrawer, FrameLayout.LayoutParams(
-            dp(248),
+            dp(256),
             ViewGroup.LayoutParams.MATCH_PARENT,
             Gravity.START
         ).apply {
-            topMargin = dp(62)
-            bottomMargin = dp(74)
+            topMargin = dp(64)
+            bottomMargin = dp(80)
             leftMargin = dp(12)
         })
 
@@ -1357,30 +1421,388 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderFileTree() {
-        fileTreeContainer.removeAllViews()
-        val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
-        for (path in files) {
-            val active = path == activePath
-            val row = TextView(this).apply {
-                text = path
-                textSize = 12.5f
-                setTextColor(if (active) accentBlueText() else textBody())
-                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-                background = roundedBox(
-                    if (active) accentBlueSoft() else Color.TRANSPARENT,
-                    Color.TRANSPARENT,
-                    8,
-                    0
-                )
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                setOnClickListener {
-                    saveCurrentFile(silent = true)
-                    openFile(path)
+    private data class TreeNode(
+        val name: String,
+        val path: String,
+        val isFolder: Boolean,
+        val children: MutableMap<String, TreeNode> = linkedMapOf()
+    )
+
+    private fun buildFileTreeModel(): TreeNode {
+        val root = TreeNode("", "", true)
+        fun ensureFolder(folderPath: String): TreeNode {
+            if (folderPath.isEmpty()) return root
+            val parts = folderPath.split('/')
+            var current = root
+            var acc = ""
+            for (part in parts) {
+                if (part.isEmpty()) continue
+                acc = if (acc.isEmpty()) part else "$acc/$part"
+                val existing = current.children[part]
+                current = if (existing != null && existing.isFolder) {
+                    existing
+                } else {
+                    val created = TreeNode(part, acc, true)
+                    current.children[part] = created
+                    created
                 }
             }
-            fileTreeContainer.addView(row, lpMatchWrap(0, 0, 0, 2))
+            return current
         }
+        projectFolders.forEach { ensureFolder(it) }
+        val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+        for (fp in files) {
+            val parts = fp.split('/')
+            val fileName = parts.last()
+            val folderPath = if (parts.size > 1) parts.dropLast(1).joinToString("/") else ""
+            val parent = ensureFolder(folderPath)
+            parent.children[fileName] = TreeNode(fileName, fp, false)
+        }
+        return root
+    }
+
+    private fun startCreateItem(parentPath: String, type: String) {
+        if (parentPath.isNotEmpty()) expandedFolders.add(parentPath)
+        creatingItemParent = parentPath
+        creatingItemType = type
+        renamingPath = null
+        renderFileTree()
+    }
+
+    private fun showInlineInputRow(parentPath: String, depth: Int): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(depth * 12 + 4), dp(2), dp(4), dp(2))
+        }
+        val input = EditText(this).apply {
+            hint = if (creatingItemType == "folder") "nama-folder" else "NamaFile.kt"
+            textSize = 12f
+            setTextColor(textPrimary())
+            setHintTextColor(textMuted())
+            background = roundedBox(bgBase(), Color.parseColor("#60A5FA"), 6, 1)
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            includeFontPadding = false
+        }
+        var committed = false
+        fun commit() {
+            if (committed) return
+            committed = true
+            val rawName = input.text.toString().trim().trim('/')
+            val itemType = creatingItemType
+            creatingItemParent = null
+            if (rawName.isEmpty()) {
+                renderFileTree()
+                return
+            }
+            val fullPath = if (parentPath.isEmpty()) rawName else "$parentPath/$rawName"
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(input.windowToken, 0)
+            if (itemType == "folder") {
+                projectFolders.add(fullPath)
+                expandedFolders.add(fullPath)
+                renderFileTree()
+            } else {
+                val created = NativeCore.nativeCreateFile(fullPath)
+                if (created) {
+                    NativeCore.nativeWriteFile(fullPath, "")
+                    persistActiveFileToSavedProject(fullPath, "")
+                }
+                openFile(fullPath)
+            }
+        }
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                commit()
+                true
+            } else false
+        }
+        input.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) commit()
+        }
+        row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.post {
+            input.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }
+        return row
+    }
+
+    private fun applyRenameItem(oldPath: String, newNameRaw: String, isFolder: Boolean) {
+        val cleanName = newNameRaw.trim().trim('/')
+        if (cleanName.isEmpty()) return
+        val parent = if (oldPath.contains('/')) oldPath.substringBeforeLast('/') else ""
+        val newPath = if (parent.isEmpty()) cleanName else "$parent/$cleanName"
+        if (newPath == oldPath) return
+
+        if (!isFolder) {
+            val content = NativeCore.nativeReadFile(oldPath)
+            if (!NativeCore.nativeCreateFile(newPath)) return
+            NativeCore.nativeWriteFile(newPath, content)
+            NativeCore.nativeDeleteFile(oldPath)
+            val idx = openTabs.indexOf(oldPath)
+            if (idx != -1) openTabs[idx] = newPath
+            if (activePath == oldPath) activePath = newPath
+            if (dirtyPaths.remove(oldPath)) dirtyPaths.add(newPath)
+            persistActiveFileToSavedProject(newPath, content)
+        } else {
+            val oldPrefix = "$oldPath/"
+            val newPrefix = "$newPath/"
+            projectFolders.remove(oldPath)
+            projectFolders.add(newPath)
+            val subFolders = projectFolders.filter { it.startsWith(oldPrefix) }
+            subFolders.forEach {
+                projectFolders.remove(it)
+                projectFolders.add(newPrefix + it.removePrefix(oldPrefix))
+            }
+            if (expandedFolders.remove(oldPath)) expandedFolders.add(newPath)
+            val allFiles = NativeCore.nativeGetFileList().lines().filter { it.startsWith(oldPrefix) }
+            for (fp in allFiles) {
+                val target = newPrefix + fp.removePrefix(oldPrefix)
+                val content = NativeCore.nativeReadFile(fp)
+                if (NativeCore.nativeCreateFile(target)) {
+                    NativeCore.nativeWriteFile(target, content)
+                    NativeCore.nativeDeleteFile(fp)
+                    val ti = openTabs.indexOf(fp)
+                    if (ti != -1) openTabs[ti] = target
+                    if (activePath == fp) activePath = target
+                }
+            }
+        }
+        renderTabs()
+        renderFileTree()
+    }
+
+    private fun deleteTreeItem(path: String, isFolder: Boolean) {
+        if (!isFolder) {
+            NativeCore.nativeDeleteFile(path)
+            dirtyPaths.remove(path)
+            if (openTabs.size > 1 && openTabs.contains(path)) {
+                closeTab(path)
+            } else {
+                openTabs.remove(path)
+                val fallback = NativeCore.nativeGetFileList().lines().firstOrNull { it.isNotBlank() }
+                if (fallback != null) openFile(fallback)
+            }
+        } else {
+            val prefix = "$path/"
+            projectFolders.remove(path)
+            projectFolders.removeAll { it.startsWith(prefix) }
+            expandedFolders.remove(path)
+            val toDel = NativeCore.nativeGetFileList().lines().filter { it.startsWith(prefix) }
+            for (fp in toDel) {
+                NativeCore.nativeDeleteFile(fp)
+                dirtyPaths.remove(fp)
+                openTabs.remove(fp)
+            }
+            if (openTabs.isEmpty()) {
+                val fallback = NativeCore.nativeGetFileList().lines().firstOrNull { it.isNotBlank() }
+                if (fallback != null) {
+                    openFile(fallback)
+                }
+            } else if (!openTabs.contains(activePath)) {
+                openFile(openTabs[0])
+            }
+        }
+        renderTabs()
+        renderFileTree()
+        updateLineNumbers()
+    }
+
+    private fun showItemContextMenu(path: String, isFolder: Boolean) {
+        val options = arrayOf("✎ Rename", "Hapus")
+        AlertDialog.Builder(this)
+            .setTitle(path.substringAfterLast('/'))
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    renamingPath = path
+                    renamingType = if (isFolder) "folder" else "file"
+                    creatingItemParent = null
+                    renderFileTree()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Yakin Hapus?")
+                        .setMessage("Hapus ${path.substringAfterLast('/')}?")
+                        .setPositiveButton("Hapus") { _, _ -> deleteTreeItem(path, isFolder) }
+                        .setNegativeButton("Batal", null)
+                        .show()
+                }
+            }
+            .show()
+    }
+
+    private fun renderFileTree() {
+        fileTreeContainer.removeAllViews()
+        val tree = buildFileTreeModel()
+
+        fun renderNodeChildren(node: TreeNode, depth: Int) {
+            val items = node.children.values.sortedWith(
+                compareBy<TreeNode>({ !it.isFolder }, { it.name.lowercase() })
+            )
+            if (creatingItemParent == node.path) {
+                fileTreeContainer.addView(showInlineInputRow(node.path, depth), lpMatchWrap(0, 0, 0, 2))
+            }
+            for (item in items) {
+                if (item.isFolder) {
+                    val isExpanded = expandedFolders.contains(item.path)
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(depth * 12 + 4), dp(4), dp(6), dp(4))
+                    }
+                    val left = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    if (renamingPath == item.path) {
+                        val renameEt = EditText(this).apply {
+                            setText(item.name)
+                            textSize = 12f
+                            setTextColor(textPrimary())
+                            background = roundedBox(bgBase(), Color.parseColor("#60A5FA"), 6, 1)
+                            setPadding(dp(6), dp(2), dp(6), dp(2))
+                            isSingleLine = true
+                            imeOptions = EditorInfo.IME_ACTION_DONE
+                            includeFontPadding = false
+                        }
+                        var done = false
+                        fun commitRename() {
+                            if (done) return
+                            done = true
+                            val v = renameEt.text.toString()
+                            renamingPath = null
+                            applyRenameItem(item.path, v, true)
+                        }
+                        renameEt.setOnEditorActionListener { _, actionId, _ ->
+                            if (actionId == EditorInfo.IME_ACTION_DONE) { commitRename(); true } else false
+                        }
+                        renameEt.setOnFocusChangeListener { _, has -> if (!has) commitRename() }
+                        left.addView(renameEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        renameEt.post { renameEt.requestFocus(); renameEt.selectAll() }
+                    } else {
+                        val chevron = ImageView(this).apply {
+                            setImageResource(R.drawable.ex_chevron_right)
+                            setColorFilter(Color.parseColor("#94A3B8"), PorterDuff.Mode.SRC_IN)
+                            rotation = if (isExpanded) 90f else 0f
+                        }
+                        val folderIcon = ImageView(this).apply {
+                            setImageResource(R.drawable.ex_folder)
+                        }
+                        val label = TextView(this).apply {
+                            text = item.name
+                            textSize = 12.5f
+                            isSingleLine = true
+                            ellipsize = TextUtils.TruncateAt.END
+                            if (depth == 0) {
+                                setTypeface(null, Typeface.BOLD)
+                                setTextColor(textPrimary())
+                            } else {
+                                setTypeface(null, Typeface.NORMAL)
+                                setTextColor(textBody())
+                            }
+                        }
+                        left.addView(chevron, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(4) })
+                        left.addView(folderIcon, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(4) })
+                        left.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        left.setOnClickListener {
+                            if (!expandedFolders.add(item.path)) expandedFolders.remove(item.path)
+                            renderFileTree()
+                        }
+                        left.setOnLongClickListener {
+                            showItemContextMenu(item.path, true)
+                            true
+                        }
+                    }
+
+                    val addBtn = TextView(this).apply {
+                        text = "+"
+                        textSize = 13f
+                        setTypeface(null, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        setOnClickListener { startCreateItem(item.path, "file") }
+                    }
+                    row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    row.addView(addBtn, LinearLayout.LayoutParams(dp(20), dp(20)))
+                    fileTreeContainer.addView(row, lpMatchWrap(0, 0, 0, 2))
+
+                    if (isExpanded) {
+                        renderNodeChildren(item, depth + 1)
+                    }
+                } else {
+                    val active = item.path == activePath
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(depth * 12 + 18), dp(4), dp(6), dp(4))
+                        background = roundedBox(
+                            if (active) accentBlueSoft() else Color.TRANSPARENT,
+                            Color.TRANSPARENT,
+                            8,
+                            0
+                        )
+                    }
+                    if (renamingPath == item.path) {
+                        val renameEt = EditText(this).apply {
+                            setText(item.name)
+                            textSize = 12f
+                            setTextColor(textPrimary())
+                            background = roundedBox(bgBase(), Color.parseColor("#60A5FA"), 6, 1)
+                            setPadding(dp(6), dp(2), dp(6), dp(2))
+                            isSingleLine = true
+                            imeOptions = EditorInfo.IME_ACTION_DONE
+                            includeFontPadding = false
+                        }
+                        var done = false
+                        fun commitRename() {
+                            if (done) return
+                            done = true
+                            val v = renameEt.text.toString()
+                            renamingPath = null
+                            applyRenameItem(item.path, v, false)
+                        }
+                        renameEt.setOnEditorActionListener { _, actionId, _ ->
+                            if (actionId == EditorInfo.IME_ACTION_DONE) { commitRename(); true } else false
+                        }
+                        renameEt.setOnFocusChangeListener { _, has -> if (!has) commitRename() }
+                        row.addView(renameEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        renameEt.post { renameEt.requestFocus(); renameEt.selectAll() }
+                    } else {
+                        val fileIcon = ImageView(this).apply {
+                            setImageResource(R.drawable.ex_file)
+                            setColorFilter(
+                                if (active) Color.parseColor("#3B82F6") else Color.parseColor("#94A3B8"),
+                                PorterDuff.Mode.SRC_IN
+                            )
+                        }
+                        val label = TextView(this).apply {
+                            text = item.name
+                            textSize = 12.5f
+                            isSingleLine = true
+                            ellipsize = TextUtils.TruncateAt.END
+                            setTextColor(if (active) accentBlueText() else if (isDark) Color.parseColor("#768390") else Color.parseColor("#64748B"))
+                            setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+                        }
+                        row.addView(fileIcon, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(6) })
+                        row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        row.setOnClickListener {
+                            saveCurrentFile(silent = true)
+                            openFile(item.path)
+                        }
+                        row.setOnLongClickListener {
+                            showItemContextMenu(item.path, false)
+                            true
+                        }
+                    }
+                    fileTreeContainer.addView(row, lpMatchWrap(0, 0, 0, 2))
+                }
+            }
+        }
+
+        renderNodeChildren(tree, 0)
     }
 
     private fun closeTab(path: String) {
