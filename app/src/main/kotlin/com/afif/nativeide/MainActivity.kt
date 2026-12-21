@@ -3338,6 +3338,31 @@ class MainActivity : Activity(), LifecycleOwner {
         }.start()
     }
 
+
+    private fun createSafFileExact(parentUri: Uri, fileName: String): Uri? {
+        // Wajib "application/octet-stream" agar Android SAF tidak menambahkan ekstensi ".txt"
+        val created = DocumentsContract.createDocument(
+            contentResolver, parentUri, "application/octet-stream", fileName
+        ) ?: return null
+        return try {
+            var actualName: String? = null
+            contentResolver.query(
+                created,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) actualName = c.getString(0)
+            }
+            if (actualName != null && actualName != fileName) {
+                DocumentsContract.renameDocument(contentResolver, created, fileName) ?: created
+            } else {
+                created
+            }
+        } catch (_: Exception) {
+            created
+        }
+    }
+
     private fun syncAllFilesToSaf(treeUriStr: String) {
         if (treeUriStr.isEmpty()) return
         val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
@@ -3385,9 +3410,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     if (!ok) continue
                     val fileName = parts.last()
                     val existingFile = findChild(parentUri, fileName)
-                    val targetUri = existingFile ?: DocumentsContract.createDocument(
-                        contentResolver, parentUri, "text/plain", fileName
-                    ) ?: continue
+                    val targetUri = existingFile ?: createSafFileExact(parentUri, fileName) ?: continue
                     contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
                         out.write(content.toByteArray(Charsets.UTF_8))
                     }
@@ -3444,7 +3467,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 }
                 val fileName = parts.last()
                 val existing = findChild(parentDocUri, fileName)
-                val targetUri = existing?.first ?: DocumentsContract.createDocument(contentResolver, parentDocUri, "text/plain", fileName) ?: return@Thread
+                val targetUri = existing?.first ?: createSafFileExact(parentDocUri, fileName) ?: return@Thread
                 contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
                     out.write(content.toByteArray(Charsets.UTF_8))
                 }
