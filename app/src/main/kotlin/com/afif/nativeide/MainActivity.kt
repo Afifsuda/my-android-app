@@ -1,6 +1,10 @@
 package com.afif.nativeide
 
 import android.app.Activity
+import java.net.URLEncoder
+import java.net.URL
+import java.net.HttpURLConnection
+import android.util.Base64
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.EditorInfo
 import android.text.TextUtils
@@ -57,6 +61,7 @@ class MainActivity : Activity() {
 
     private val PREFS_NAME = "ide_native_prefs"
     private val KEY_DARK = "dark"
+    private val KEY_GH_CONFIG = "ide_github_config_v1"
     private val KEY_PROJECTS = "ide_projects_v1"
 
     private val templates = listOf(
@@ -74,6 +79,20 @@ class MainActivity : Activity() {
     private var activeTemplateId = "kotlinrustide"
     private var activeBadge = "NativeIDE"
     private var activeProjectName = "MyNativeProject"
+    private var activePackageName = "com.example.app"
+    private var activeBranch = "nativeide"
+    private var lastBuildErrorText = ""
+    private lateinit var ghModalOverlay: FrameLayout
+    private lateinit var ghOwnerInput: EditText
+    private lateinit var ghRepoInput: EditText
+    private lateinit var ghBranchInput: EditText
+    private lateinit var ghTokenInput: EditText
+    private lateinit var buildPanel: LinearLayout
+    private lateinit var buildStatusDot: View
+    private lateinit var buildTitleText: TextView
+    private lateinit var buildLogText: TextView
+    private lateinit var buildReleasesBtn: TextView
+    private lateinit var buildCopyErrorBtn: TextView
     private val dirtyPaths = mutableSetOf<String>()
     private val projectFolders = mutableSetOf<String>()
     private val expandedFolders = mutableSetOf<String>()
@@ -962,6 +981,8 @@ class MainActivity : Activity() {
         activeBadge = entry.optString("badge", "NativeIDE")
         activeProjectName = entry.optString("appName", "MyNativeProject")
         val pkg = entry.optString("packageName", "com.example.app")
+        activePackageName = pkg
+        activeBranch = entry.optString("branch", "nativeide").ifBlank { "nativeide" }
         val firstPath = loadProjectIntoRust(entry.optJSONObject("files"), activeTemplateId, activeProjectName, pkg)
 
         dirtyPaths.clear()
@@ -1184,7 +1205,7 @@ class MainActivity : Activity() {
         ) { toggleTheme() }
         expThemeIconView = themeIv
         makeHeaderIconBtn(R.drawable.ex_gear, "Pengaturan GitHub") {
-            Toast.makeText(this, "Pengaturan GitHub segera hadir di mode Native", Toast.LENGTH_SHORT).show()
+            openGhModal()
         }
         makeHeaderIconBtn(R.drawable.ex_file_plus, "File Baru di Root") {
             startCreateItem("", "file")
@@ -1303,7 +1324,7 @@ class MainActivity : Activity() {
         toolbar.addView(toolbarIconBtn(R.drawable.tb_right, iconActive) { moveCursor(1) })
         toolbar.addView(toolbarIconBtn(R.drawable.tb_save, iconActive) { saveCurrentFile() })
         toolbar.addView(toolbarIconBtn(R.drawable.tb_run, iconActive) {
-            Toast.makeText(this, "Build APK segera hadir di versi native", Toast.LENGTH_SHORT).show()
+            runGithubBuild()
         })
         val closeBtnView = toolbarIconBtn(R.drawable.tb_close, iconActive) { closeTab(activePath) }
         (closeBtnView.layoutParams as LinearLayout.LayoutParams).marginEnd = 0
@@ -1319,6 +1340,8 @@ class MainActivity : Activity() {
             leftMargin = dp(12)
             rightMargin = dp(12)
         })
+
+        buildBuildPanelAndGhModal()
 
         rootFrame.addView(editorScreen, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2032,6 +2055,622 @@ class MainActivity : Activity() {
         codeEditor.setText(text)
         codeEditor.setSelection(text.length)
         saveCurrentFile(silent = true)
+    }
+
+    // ==================== PENGATURAN GITHUB ACTIONS (1:1 index.html + github.js) ====================
+
+    private data class GhConfig(
+        val owner: String,
+        val repo: String,
+        val branch: String,
+        val token: String
+    )
+
+    private fun loadGhConfig(): GhConfig {
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_GH_CONFIG, "{}") ?: "{}"
+        return try {
+            val o = JSONObject(raw)
+            GhConfig(
+                owner = o.optString("owner", "Afifsuda").ifBlank { "Afifsuda" },
+                repo = o.optString("repo", "my-android-app").ifBlank { "my-android-app" },
+                branch = activeBranch.ifBlank { o.optString("branch", "nativeide").ifBlank { "nativeide" } },
+                token = o.optString("token", "")
+            )
+        } catch (_: Exception) {
+            GhConfig("Afifsuda", "my-android-app", activeBranch.ifBlank { "nativeide" }, "")
+        }
+    }
+
+    private fun saveGhConfig(cfg: GhConfig) {
+        val o = JSONObject().apply {
+            put("owner", cfg.owner.trim().ifBlank { "Afifsuda" })
+            put("repo", cfg.repo.trim().ifBlank { "my-android-app" })
+            put("branch", cfg.branch.trim().ifBlank { activeBranch })
+            put("token", cfg.token.trim())
+        }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_GH_CONFIG, o.toString()).apply()
+    }
+
+    private fun buildBuildPanelAndGhModal() {
+        // Floating Build Progress Panel (#build-panel)
+        val panelWidth = (resources.configuration.screenWidthDp - 24).coerceAtMost(416).coerceAtLeast(260)
+        buildPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(bgCard(), borderColor(), 16, 1)
+            elevation = dp(12).toFloat()
+            visibility = View.GONE
+        }
+        val bpHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(10), dp(8))
+            setBackgroundColor(if (isDark) Color.parseColor("#22272E") else Color.parseColor("#F8FAFC"))
+        }
+        buildStatusDot = View(this).apply {
+            background = roundedBox(Color.parseColor("#94A3B8"), Color.TRANSPARENT, 999, 0)
+        }
+        buildTitleText = TextView(this).apply {
+            text = "GitHub Actions Build"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        buildReleasesBtn = TextView(this).apply {
+            text = "Releases"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBox(Color.parseColor("#2563EB"), Color.TRANSPARENT, 999, 0)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            visibility = View.GONE
+            setOnClickListener {
+                val cfg = loadGhConfig()
+                val url = "https://github.com/${cfg.owner}/${cfg.repo}/releases"
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, url, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        buildCopyErrorBtn = TextView(this).apply {
+            text = "Copy Error"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBox(Color.parseColor("#E11D48"), Color.TRANSPARENT, 999, 0)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            visibility = View.GONE
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Build Error", lastBuildErrorText))
+                Toast.makeText(this@MainActivity, "Error disalin", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val bpClose = TextView(this).apply {
+            text = "×"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(textMuted())
+            setOnClickListener { buildPanel.visibility = View.GONE }
+        }
+        bpHead.addView(buildStatusDot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+        bpHead.addView(buildTitleText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        bpHead.addView(buildReleasesBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+        bpHead.addView(buildCopyErrorBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+        bpHead.addView(bpClose, LinearLayout.LayoutParams(dp(24), dp(24)))
+
+        val bpDivider = View(this).apply { setBackgroundColor(if (isDark) Color.parseColor("#373E47") else Color.parseColor("#F1F5F9")) }
+        val bpScroll = MaxHeightScrollView(this, dp(220))
+        buildLogText = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textSub())
+            setBackgroundColor(bgBase())
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setTextIsSelectable(true)
+        }
+        bpScroll.addView(buildLogText, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        buildPanel.addView(bpHead)
+        buildPanel.addView(bpDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        buildPanel.addView(bpScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        editorScreen.addView(buildPanel, FrameLayout.LayoutParams(
+            dp(panelWidth),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(72) })
+
+        // GitHub Settings Modal (#github-modal)
+        ghModalOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#4D0F172A"))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { ghModalOverlay.visibility = View.GONE }
+        }
+        val modalWidth = (resources.configuration.screenWidthDp - 32).coerceAtMost(384).coerceAtLeast(260)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(bgCard(), borderColor(), 16, 1)
+            elevation = dp(16).toFloat()
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            isClickable = true
+            setOnClickListener { /* consume tap inside card */ }
+        }
+
+        // Modal Header
+        val mHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        mHead.addView(TextView(this).apply {
+            text = "Pengaturan GitHub Actions"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        mHead.addView(TextView(this).apply {
+            text = "×"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(textMuted())
+            setOnClickListener { ghModalOverlay.visibility = View.GONE }
+        }, LinearLayout.LayoutParams(dp(28), dp(28)))
+        card.addView(mHead, lpMatchWrap(0, 0, 0, 12))
+
+        fun makeFieldLabel(title: String, hintNote: String? = null): TextView {
+            return TextView(this).apply {
+                text = if (hintNote == null) title else "$title $hintNote"
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(textSub())
+            }
+        }
+        fun makeInput(hintText: String, mono: Boolean = false, readOnly: Boolean = false): EditText {
+            return EditText(this).apply {
+                hint = hintText
+                textSize = 12f
+                if (mono) typeface = Typeface.MONOSPACE
+                setTextColor(if (readOnly) textSub() else textPrimary())
+                setHintTextColor(textMuted())
+                background = roundedBox(if (readOnly) bgSubtle() else bgBase(), borderColor(), 8, 1)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                isSingleLine = true
+                if (readOnly) {
+                    isFocusable = false
+                    isCursorVisible = false
+                    keyListener = null
+                }
+            }
+        }
+
+        // Row: Username & Nama Repo
+        val ownerRepoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val ownerCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        ownerCol.addView(makeFieldLabel("Username"), lpMatchWrap(0, 0, 0, 4))
+        ghOwnerInput = makeInput("Afifsuda")
+        ownerCol.addView(ghOwnerInput, lpMatchWrap(0, 0, 0, 0))
+
+        val repoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        repoCol.addView(makeFieldLabel("Nama Repo"), lpMatchWrap(0, 0, 0, 4))
+        ghRepoInput = makeInput("my-android-app")
+        repoCol.addView(ghRepoInput, lpMatchWrap(0, 0, 0, 0))
+
+        ownerRepoRow.addView(ownerCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        ownerRepoRow.addView(repoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        card.addView(ownerRepoRow, lpMatchWrap(0, 0, 0, 10))
+
+        // Branch (readonly)
+        card.addView(makeFieldLabel("Branch", "(diatur saat buat projek)"), lpMatchWrap(0, 0, 0, 4))
+        ghBranchInput = makeInput("nativeide", mono = true, readOnly = true)
+        card.addView(ghBranchInput, lpMatchWrap(0, 0, 0, 10))
+
+        // PAT input + Lihat + Salin
+        card.addView(makeFieldLabel("Personal Access Token (PAT)"), lpMatchWrap(0, 0, 0, 4))
+        val patRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        var patVisible = false
+        ghTokenInput = makeInput("ghp_xxxxxxxxxxxx", mono = true).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            typeface = Typeface.MONOSPACE
+        }
+        val togglePatBtn = TextView(this).apply {
+            text = "Lihat"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textBody())
+            background = roundedBox(if (isDark) Color.parseColor("#373E47") else Color.parseColor("#F1F5F9"), borderColor(), 8, 1)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            setOnClickListener {
+                patVisible = !patVisible
+                val sel = ghTokenInput.selectionEnd.coerceAtLeast(0)
+                ghTokenInput.inputType = if (patVisible) {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                ghTokenInput.typeface = Typeface.MONOSPACE
+                ghTokenInput.setSelection(sel.coerceIn(0, ghTokenInput.text.length))
+                text = if (patVisible) "Tutup" else "Lihat"
+            }
+        }
+        val copyPatBtn = TextView(this).apply {
+            text = "Salin"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textBody())
+            background = roundedBox(if (isDark) Color.parseColor("#373E47") else Color.parseColor("#F1F5F9"), borderColor(), 8, 1)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            setOnClickListener {
+                val tok = ghTokenInput.text.toString().trim()
+                if (tok.isNotEmpty()) {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("GitHub PAT", tok))
+                    Toast.makeText(this@MainActivity, "PAT disalin", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        patRow.addView(ghTokenInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        patRow.addView(togglePatBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+        patRow.addView(copyPatBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        card.addView(patRow, lpMatchWrap(0, 0, 0, 4))
+
+        card.addView(TextView(this).apply {
+            text = "Tersimpan lokal di perangkat (SharedPreferences), tidak dikirim ke mana pun selain api.github.com."
+            textSize = 10f
+            setTextColor(textMuted())
+        }, lpMatchWrap(0, 0, 0, 12))
+
+        // Action Buttons Row: Pull | Commit   ...   Simpan
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pullBtn = TextView(this).apply {
+            text = "Pull"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            background = roundedBox(bgSubtle(), borderColor(), 999, 1)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener {
+                val cfg = GhConfig(ghOwnerInput.text.toString().trim(), ghRepoInput.text.toString().trim(), ghBranchInput.text.toString().trim(), ghTokenInput.text.toString().trim())
+                saveGhConfig(cfg)
+                ghModalOverlay.visibility = View.GONE
+                pullFromGithub(cfg)
+            }
+        }
+        val commitsBtn = TextView(this).apply {
+            text = "Commit"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            background = roundedBox(bgSubtle(), borderColor(), 999, 1)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener {
+                val cfg = GhConfig(ghOwnerInput.text.toString().trim(), ghRepoInput.text.toString().trim(), ghBranchInput.text.toString().trim(), ghTokenInput.text.toString().trim())
+                saveGhConfig(cfg)
+                ghModalOverlay.visibility = View.GONE
+                fetchRecentCommits(cfg)
+            }
+        }
+        val saveCfgBtn = TextView(this).apply {
+            text = "Simpan"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBox(accentBlue(), Color.TRANSPARENT, 999, 0)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setOnClickListener {
+                val cfg = GhConfig(ghOwnerInput.text.toString().trim(), ghRepoInput.text.toString().trim(), ghBranchInput.text.toString().trim(), ghTokenInput.text.toString().trim())
+                saveGhConfig(cfg)
+                ghModalOverlay.visibility = View.GONE
+                Toast.makeText(this@MainActivity, "Pengaturan GitHub disimpan", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val leftBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(pullBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+            addView(commitsBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        btnRow.addView(leftBtns, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        btnRow.addView(saveCfgBtn)
+        card.addView(btnRow, lpMatchWrap(0, 0, 0, 10))
+
+        // Reset ke Template Bawaan
+        val resetBtn = TextView(this).apply {
+            text = "Reset ke Template Bawaan"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(dangerText())
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Reset Projek?")
+                    .setMessage("Semua file lokal di projek ini akan dikembalikan ke template bawaan.")
+                    .setPositiveButton("Reset") { _, _ ->
+                        ghModalOverlay.visibility = View.GONE
+                        resetProjectToTemplateDefault()
+                    }
+                    .setNegativeButton("Batal", null)
+                    .show()
+            }
+        }
+        card.addView(resetBtn, lpMatchWrap(0, 0, 0, 0))
+
+        ghModalOverlay.addView(card, FrameLayout.LayoutParams(
+            dp(modalWidth),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        ))
+        editorScreen.addView(ghModalOverlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+    }
+
+    private fun openGhModal() {
+        val cfg = loadGhConfig()
+        ghOwnerInput.setText(cfg.owner)
+        ghRepoInput.setText(cfg.repo)
+        ghBranchInput.setText(cfg.branch)
+        ghTokenInput.setText(cfg.token)
+        ghModalOverlay.visibility = View.VISIBLE
+    }
+
+    private fun setBuildStatus(state: String, title: String) {
+        buildTitleText.text = title
+        val dotColor = when (state) {
+            "running" -> "#F59E0B"
+            "success" -> "#10B981"
+            "error" -> "#F43F5E"
+            else -> "#94A3B8"
+        }
+        buildStatusDot.background = roundedBox(Color.parseColor(dotColor), Color.TRANSPARENT, 999, 0)
+    }
+
+    private fun appendBuildLog(line: String) {
+        val cur = buildLogText.text.toString()
+        buildLogText.text = if (cur.isEmpty()) line else "$cur
+$line"
+    }
+
+    private fun ghApiCall(cfg: GhConfig, endpoint: String, method: String = "GET", bodyJson: String? = null): String {
+        val url = URL("https://api.github.com$endpoint")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 15000
+            readTimeout = 20000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            if (cfg.token.isNotEmpty()) {
+                setRequestProperty("Authorization", "Bearer ${cfg.token}")
+            }
+            if (bodyJson != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+        if (bodyJson != null) {
+            conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (code !in 200..299) {
+            throw RuntimeException("GitHub API $code: ${resp.take(220)}")
+        }
+        return resp
+    }
+
+    private fun fetchRecentCommits(cfg: GhConfig) {
+        if (cfg.token.isEmpty()) {
+            openGhModal()
+            Toast.makeText(this, "Isi PAT GitHub terlebih dahulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+        buildPanel.visibility = View.VISIBLE
+        buildReleasesBtn.visibility = View.GONE
+        buildCopyErrorBtn.visibility = View.GONE
+        buildLogText.text = "Memuat riwayat commit ${cfg.owner}/${cfg.repo} (${cfg.branch})..."
+        setBuildStatus("running", "Riwayat Commit")
+
+        Thread {
+            try {
+                val brEnc = URLEncoder.encode(cfg.branch, "UTF-8")
+                val raw = ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/commits?sha=$brEnc&per_page=10")
+                val arr = JSONArray(raw)
+                val sb = StringBuilder()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val sha = item.optString("sha").take(7)
+                    val msg = item.optJSONObject("commit")?.optString("message")?.lines()?.firstOrNull() ?: ""
+                    val date = item.optJSONObject("commit")?.optJSONObject("author")?.optString("date")?.take(16)?.replace('T', ' ') ?: ""
+                    sb.append("$sha · $date
+  $msg
+
+")
+                }
+                val textOut = if (sb.isEmpty()) "Belum ada commit di branch ini." else sb.toString().trim()
+                uiHandler.post {
+                    setBuildStatus("success", "Commit (${arr.length()} terbaru)")
+                    buildLogText.text = textOut
+                }
+            } catch (e: Exception) {
+                val err = e.message ?: "Gagal memuat commit"
+                uiHandler.post {
+                    lastBuildErrorText = err
+                    setBuildStatus("error", "Gagal Memuat Commit")
+                    buildLogText.text = err
+                    buildCopyErrorBtn.visibility = View.VISIBLE
+                }
+            }
+        }.start()
+    }
+
+    private fun pullFromGithub(cfg: GhConfig) {
+        if (cfg.token.isEmpty()) {
+            openGhModal()
+            Toast.makeText(this, "Isi PAT GitHub terlebih dahulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+        buildPanel.visibility = View.VISIBLE
+        buildReleasesBtn.visibility = View.GONE
+        buildCopyErrorBtn.visibility = View.GONE
+        buildLogText.text = "Menarik file dari ${cfg.owner}/${cfg.repo} (${cfg.branch})..."
+        setBuildStatus("running", "Pull dari GitHub...")
+
+        Thread {
+            try {
+                val brEnc = URLEncoder.encode(cfg.branch, "UTF-8")
+                val treeJson = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/trees/$brEnc?recursive=1"))
+                val treeArr = treeJson.optJSONArray("tree") ?: JSONArray()
+                val blobs = mutableListOf<String>()
+                for (i in 0 until treeArr.length()) {
+                    val obj = treeArr.optJSONObject(i) ?: continue
+                    if (obj.optString("type") == "blob") {
+                        val p = obj.optString("path")
+                        if (!Regex("\.(png|jpg|jpeg|gif|webp|ico|apk|aab|zip|so|jar|ttf|otf)$", RegexOption.IGNORE_CASE).containsMatchIn(p)) {
+                            blobs.add(p)
+                        }
+                    }
+                }
+                var pulled = 0
+                for (p in blobs.take(40)) {
+                    try {
+                        val cObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$p?ref=$brEnc"))
+                        val b64 = cObj.optString("content").replace("
+", "")
+                        if (b64.isNotEmpty()) {
+                            val decoded = String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
+                            NativeCore.nativeCreateFile(p)
+                            NativeCore.nativeWriteFile(p, decoded)
+                            pulled++
+                        }
+                    } catch (_: Exception) {}
+                }
+                uiHandler.post {
+                    projectFolders.clear()
+                    NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }.forEach { fp ->
+                        val parts = fp.split('/')
+                        if (parts.size > 1) {
+                            var acc = ""
+                            for (k in 0 until parts.size - 1) {
+                                acc = if (acc.isEmpty()) parts[k] else "$acc/${parts[k]}"
+                                projectFolders.add(acc)
+                                expandedFolders.add(acc)
+                            }
+                        }
+                    }
+                    setBuildStatus("success", "Pull Selesai ($pulled file)")
+                    appendBuildLog("✓ $pulled file berhasil ditarik ke Rust Core.")
+                    renderFileTree()
+                    if (activePath.isNotBlank()) openFile(activePath)
+                }
+            } catch (e: Exception) {
+                val err = e.message ?: "Gagal Pull"
+                uiHandler.post {
+                    lastBuildErrorText = err
+                    setBuildStatus("error", "Pull Gagal")
+                    buildLogText.text = err
+                    buildCopyErrorBtn.visibility = View.VISIBLE
+                }
+            }
+        }.start()
+    }
+
+    private fun runGithubBuild() {
+        val cfg = loadGhConfig()
+        if (cfg.token.isEmpty()) {
+            openGhModal()
+            Toast.makeText(this, "Isi PAT GitHub untuk Build APK", Toast.LENGTH_SHORT).show()
+            return
+        }
+        saveCurrentFile(silent = true)
+        buildPanel.visibility = View.VISIBLE
+        buildReleasesBtn.visibility = View.VISIBLE
+        buildCopyErrorBtn.visibility = View.GONE
+        buildLogText.text = "Menyinkronkan file ke ${cfg.owner}/${cfg.repo} (${cfg.branch})..."
+        setBuildStatus("running", "Menyinkronkan ke GitHub...")
+
+        Thread {
+            try {
+                val brEnc = URLEncoder.encode(cfg.branch, "UTF-8")
+                val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+                var pushed = 0
+                for (fp in files) {
+                    val content = NativeCore.nativeReadFile(fp)
+                    var sha: String? = null
+                    try {
+                        val existing = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$fp?ref=$brEnc"))
+                        sha = existing.optString("sha").ifBlank { null }
+                    } catch (_: Exception) {}
+                    val b64 = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                    val payload = JSONObject().apply {
+                        put("message", "chore: sync $fp from NativeIDE")
+                        put("content", b64)
+                        put("branch", cfg.branch)
+                        if (sha != null) put("sha", sha)
+                    }
+                    ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$fp", "PUT", payload.toString())
+                    pushed++
+                    val doneCount = pushed
+                    uiHandler.post { appendBuildLog("✓ Push ($doneCount/${files.size}): $fp") }
+                }
+                uiHandler.post {
+                    setBuildStatus("success", "Sync Selesai — Workflow Berjalan!")
+                    appendBuildLog("✓ Semua file ($pushed) terkirim. Cek tab Releases untuk APK terbaru.")
+                }
+            } catch (e: Exception) {
+                val err = e.message ?: "Gagal Build/Sync"
+                uiHandler.post {
+                    lastBuildErrorText = err
+                    setBuildStatus("error", "Sync/Build Gagal")
+                    appendBuildLog("✗ $err")
+                    buildCopyErrorBtn.visibility = View.VISIBLE
+                }
+            }
+        }.start()
+    }
+
+    private fun resetProjectToTemplateDefault() {
+        val defaults = starterFilesForTemplate(activeTemplateId, activeProjectName, activePackageName)
+        NativeCore.nativeClearFiles()
+        projectFolders.clear()
+        expandedFolders.clear()
+        var first = ""
+        for ((path, content) in defaults) {
+            if (first.isEmpty()) first = path
+            NativeCore.nativeCreateFile(path)
+            NativeCore.nativeWriteFile(path, content)
+            persistActiveFileToSavedProject(path, content)
+            val parts = path.split('/')
+            if (parts.size > 1) {
+                var acc = ""
+                for (i in 0 until parts.size - 1) {
+                    acc = if (acc.isEmpty()) parts[i] else "$acc/${parts[i]}"
+                    projectFolders.add(acc)
+                    expandedFolders.add(acc)
+                }
+            }
+        }
+        dirtyPaths.clear()
+        openTabs.clear()
+        if (first.isNotEmpty()) {
+            openTabs.add(first)
+            openFile(first)
+        }
+        renderFileTree()
+        renderTabs()
+        Toast.makeText(this, "Projek direset ke template bawaan", Toast.LENGTH_SHORT).show()
     }
 
     private fun toggleTheme() {
