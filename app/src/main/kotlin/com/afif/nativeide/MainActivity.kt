@@ -148,6 +148,7 @@ class MainActivity : Activity(), LifecycleOwner {
     private var lastReleaseApkUrl = ""
     private var lastReleaseApkName = "app-release.apk"
     private var activeTreeUriStr = ""
+    @Volatile private var isSyncingFromSaf = false
     private var uiFont: Typeface = Typeface.SANS_SERIF
     private var monoFont: Typeface = Typeface.MONOSPACE
     private lateinit var previewBtnWrap: FrameLayout
@@ -251,6 +252,9 @@ class MainActivity : Activity(), LifecycleOwner {
     override fun onResume() {
         super.onResume()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        if (this::editorScreen.isInitialized && editorScreen.visibility == View.VISIBLE && activeTreeUriStr.isNotEmpty()) {
+            syncFromSafAsync(showToast = false)
+        }
     }
 
     override fun onPause() {
@@ -1193,6 +1197,7 @@ class MainActivity : Activity(), LifecycleOwner {
         activePath = firstPath
 
         projectLabel.text = activeProjectName.uppercase()
+        if (activeTreeUriStr.isNotEmpty()) syncFromSafAsync(showToast = true)
         projectBadgeBtn.text = activeBadge
         isExplorerOpen = false
         explorerDrawer.visibility = View.GONE
@@ -2609,6 +2614,28 @@ class MainActivity : Activity(), LifecycleOwner {
         btnRow.addView(saveCfgBtn)
         card.addView(btnRow, lpMatchWrap(0, 0, 0, 10))
 
+        // Sync Folder HP (SAF ↔ IDE)
+        val safSyncBtn = TextView(this).apply {
+            text = "Sync Folder HP (SAF ↔ IDE)"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            background = roundedBox(bgSubtle(), borderColor(), 999, 1)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                if (activeTreeUriStr.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Project ini belum terhubung ke folder HP (SAF)", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                ghModalOverlay.visibility = View.GONE
+                syncFromSafAsync(showToast = true) { _ ->
+                    syncAllFilesToSaf(activeTreeUriStr)
+                }
+            }
+        }
+        card.addView(safSyncBtn, lpMatchWrap(0, 0, 0, 8))
+
         // Reset ke Template Bawaan
         val resetBtn = TextView(this).apply {
             text = "Reset ke Template Bawaan"
@@ -2797,6 +2824,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     appendBuildLog("✓ $pulled file berhasil ditarik ke Rust Core.")
                     renderFileTree()
                     if (activePath.isNotBlank()) openFile(activePath)
+                    if (activeTreeUriStr.isNotEmpty()) syncAllFilesToSaf(activeTreeUriStr)
                 }
             } catch (e: Exception) {
                 val err = e.message ?: "Gagal Pull"
@@ -2972,6 +3000,14 @@ class MainActivity : Activity(), LifecycleOwner {
 
         Thread {
             try {
+                if (activeTreeUriStr.isNotEmpty()) {
+                    val pulledFromSaf = syncFromSafBlocking(activeTreeUriStr, showToast = false)
+                    if (pulledFromSaf > 0) {
+                        uiHandler.post {
+                            buildLogText.text = "$pulledFromSaf file diperbarui dari folder HP, lanjut push ke ${cfg.owner}/${cfg.repo} (${cfg.branch})..."
+                        }
+                    }
+                }
                 ensureBranchExists(cfg)
                 val brEnc = URLEncoder.encode(cfg.branch, "UTF-8")
                 val prevRunId = try {
@@ -3169,6 +3205,137 @@ class MainActivity : Activity(), LifecycleOwner {
                 Toast.makeText(this, apkUrl, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+
+    private fun shouldSkipSafPath(relPath: String): Boolean {
+        val parts = relPath.split('/')
+        for (p in parts) {
+            if (p == ".git" || p == "build" || p == "target" || p == ".gradle" || p == "node_modules") return true
+        }
+        val lower = relPath.lowercase()
+        val binExts = listOf(".png", ".jpg", ".jpeg", ".webp", ".gif", ".ttf", ".otf", ".so", ".apk", ".jar", ".zip", ".ico", ".pdf", ".class", ".dex")
+        return binExts.any { lower.endsWith(it) }
+    }
+
+    private fun syncFromSafBlocking(treeUriStr: String, showToast: Boolean = false): Int {
+        if (treeUriStr.isEmpty() || isSyncingFromSaf) return 0
+        isSyncingFromSaf = true
+        var changedCount = 0
+        val changedPaths = mutableListOf<String>()
+        val discoveredFolders = mutableSetOf<String>()
+        try {
+            val treeUri = Uri.parse(treeUriStr)
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            val existingSet = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }.toSet()
+
+            fun walk(parentUri: Uri, prefix: String) {
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri,
+                    DocumentsContract.getDocumentId(parentUri)
+                )
+                contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE
+                    ),
+                    null, null, null
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val childId = c.getString(0) ?: continue
+                        val name = c.getString(1) ?: continue
+                        val mime = c.getString(2) ?: ""
+                        val size = if (c.isNull(3)) -1L else c.getLong(3)
+                        val relPath = if (prefix.isEmpty()) name else "$prefix/$name"
+                        if (shouldSkipSafPath(relPath)) continue
+                        val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            discoveredFolders.add(relPath)
+                            walk(childUri, relPath)
+                        } else {
+                            if (size > 2L * 1024L * 1024L) continue
+                            val text = try {
+                                contentResolver.openInputStream(childUri)?.use { input ->
+                                    val bytes = input.readBytes()
+                                    if (bytes.size > 2 * 1024 * 1024) return@use null
+                                    String(bytes, Charsets.UTF_8)
+                                }
+                            } catch (_: Exception) {
+                                null
+                            } ?: continue
+                            val current = if (existingSet.contains(relPath)) NativeCore.nativeReadFile(relPath) else null
+                            if (current == null || current != text) {
+                                NativeCore.nativeWriteFile(relPath, text)
+                                persistActiveFileToSavedProject(relPath, text)
+                                val parts = relPath.split('/')
+                                if (parts.size > 1) {
+                                    var acc = ""
+                                    for (i in 0 until parts.size - 1) {
+                                        acc = if (acc.isEmpty()) parts[i] else "$acc/${parts[i]}"
+                                        discoveredFolders.add(acc)
+                                    }
+                                }
+                                changedPaths.add(relPath)
+                                changedCount++
+                            }
+                        }
+                    }
+                }
+            }
+
+            walk(rootUri, "")
+
+            if (changedCount > 0) {
+                uiHandler.post {
+                    try {
+                        projectFolders.addAll(discoveredFolders)
+                        renderFileTree()
+                        renderTabs()
+                        if (activePath.isNotEmpty() && changedPaths.contains(activePath) && this::codeEditor.isInitialized) {
+                            val updated = NativeCore.nativeReadFile(activePath)
+                            val sel = codeEditor.selectionStart.coerceIn(0, updated.length)
+                            codeEditor.setText(updated)
+                            codeEditor.setSelection(sel)
+                            updateLineNumbers()
+                            scheduleSyntaxHighlight()
+                        }
+                        Toast.makeText(this@MainActivity, "Sync folder HP: $changedCount file diperbarui", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                    }
+                }
+            } else if (showToast) {
+                uiHandler.post {
+                    Toast.makeText(this@MainActivity, "Folder HP sudah sinkron (tidak ada perubahan luar)", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } catch (e: Exception) {
+            if (showToast) {
+                uiHandler.post {
+                    Toast.makeText(this@MainActivity, "Gagal sync SAF: " + (e.message ?: "error"), Toast.LENGTH_SHORT).show()
+                }
+            }
+        } finally {
+            isSyncingFromSaf = false
+        }
+        return changedCount
+    }
+
+    private fun syncFromSafAsync(showToast: Boolean = false, onDone: ((Int) -> Unit)? = null) {
+        val uri = activeTreeUriStr
+        if (uri.isEmpty()) {
+            onDone?.invoke(0)
+            return
+        }
+        Thread {
+            val n = syncFromSafBlocking(uri, showToast)
+            if (onDone != null) {
+                uiHandler.post { onDone(n) }
+            }
+        }.start()
     }
 
     private fun syncAllFilesToSaf(treeUriStr: String) {
