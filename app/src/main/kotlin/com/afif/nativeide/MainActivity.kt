@@ -87,6 +87,7 @@ class MainActivity : Activity() {
     private lateinit var projectBadgeBtn: TextView
     private var activePath = "src/lib.rs"
     private var openTabs = mutableListOf("src/lib.rs")
+    private var currentStartStep = "home"
     private var isExplorerOpen = false
     private var isSearchOpen = false
     private var searchMatches = mutableListOf<Int>()
@@ -723,6 +724,7 @@ class MainActivity : Activity() {
     }
 
     private fun showStartMenuStep(step: String) {
+        currentStartStep = step
         startScreen.visibility = View.VISIBLE
         editorScreen.visibility = View.GONE
         stepHomeView.visibility = if (step == "home") View.VISIBLE else View.GONE
@@ -2033,11 +2035,77 @@ class MainActivity : Activity() {
     }
 
     private fun toggleTheme() {
-        if (editorScreen.visibility == View.VISIBLE) saveCurrentFile(silent = true)
+        val wasInEditor = editorScreen.visibility == View.VISIBLE
+        val wasExplorerOpen = isExplorerOpen
+        val wasSearchOpen = isSearchOpen
+        val savedSearchQuery = searchInput.text.toString()
+        val savedStep = currentStartStep
+        val savedText = if (wasInEditor) codeEditor.text.toString() else ""
+        val savedSelStart = if (wasInEditor) codeEditor.selectionStart.coerceAtLeast(0) else 0
+        val savedSelEnd = if (wasInEditor) codeEditor.selectionEnd.coerceAtLeast(0) else 0
+        val savedCfgApp = cfgAppNameInput.text.toString()
+        val savedCfgPkg = cfgPkgInput.text.toString()
+        val savedCfgLoc = cfgLocInput.text.toString()
+        val savedCfgBranch = cfgBranchInput.text.toString()
+
+        if (wasInEditor) saveCurrentFile(silent = true)
+        detachActiveInlineInput()
+
         isDark = !isDark
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_DARK, isDark).apply()
-        recreate()
+
+        // Rebuild view tree in-place without recreate() so screen/tabs/drawer/cursor stay untouched
+        rootFrame.removeAllViews()
+        buildStartMenu()
+        buildEditorScreen()
+
+        if (wasInEditor) {
+            startScreen.visibility = View.GONE
+            editorScreen.visibility = View.VISIBLE
+            projectLabel.text = activeProjectName.uppercase()
+            projectBadgeBtn.text = activeBadge
+
+            suppressWatcher = true
+            codeEditor.setText(savedText)
+            val maxLen = codeEditor.text.length
+            codeEditor.setSelection(
+                savedSelStart.coerceIn(0, maxLen),
+                savedSelEnd.coerceIn(0, maxLen)
+            )
+            suppressWatcher = false
+
+            updateLineNumbers()
+            renderTabs()
+            renderFileTree()
+            updateHistoryIcons()
+
+            isExplorerOpen = wasExplorerOpen
+            explorerDrawer.visibility = if (isExplorerOpen) View.VISIBLE else View.GONE
+            if (isExplorerOpen) {
+                menuButton.text = "×"
+                menuButton.background = roundedBox(bgSoftHover(), borderColor(), 999, 1)
+                menuButton.setTextColor(accentBlueText())
+            } else {
+                menuButton.text = "="
+                menuButton.background = roundedBox(bgCard(), borderColor(), 999, 1)
+                menuButton.setTextColor(textBody())
+            }
+
+            if (savedSearchQuery.isNotEmpty()) {
+                searchInput.setText(savedSearchQuery)
+                searchInput.setSelection(savedSearchQuery.length)
+            }
+            toggleSearch(wasSearchOpen)
+        } else {
+            showStartMenuStep(savedStep)
+            if (savedStep == "config") {
+                cfgAppNameInput.setText(savedCfgApp)
+                cfgPkgInput.setText(savedCfgPkg)
+                cfgLocInput.setText(savedCfgLoc)
+                cfgBranchInput.setText(savedCfgBranch)
+            }
+        }
     }
 }
 
