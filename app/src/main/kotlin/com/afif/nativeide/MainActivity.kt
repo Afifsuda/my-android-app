@@ -109,6 +109,8 @@ class MainActivity : Activity() {
     private lateinit var codeEditor: EditText
     private lateinit var menuButton: TextView
     private lateinit var projectLabel: TextView
+    private lateinit var undoIconView: ImageView
+    private lateinit var redoIconView: ImageView
 
     // Exact palette matching styles.css (Light & Dark)
     private fun bgBase() = if (isDark) Color.parseColor("#22272E") else Color.WHITE
@@ -1188,38 +1190,81 @@ class MainActivity : Activity() {
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply { bottomMargin = dp(70) })
 
-        // Floating Bottom Pill Toolbar
+        // Floating Bottom Pill Toolbar (exact 9 icons from index.html, no extra text/buttons)
         val toolbarScroll = HorizontalScrollView(this).apply {
             background = roundedBox(bgCard(), borderColor(), 999, 1)
             elevation = dp(6).toFloat()
             isHorizontalScrollBarEnabled = false
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        toolbar.addView(toolbarChip("Paste") { pasteFromClipboard() })
-        toolbar.addView(toolbarChip("Undo") { applyUndo() })
-        toolbar.addView(toolbarChip("Redo") { applyRedo() })
-        toolbar.addView(toolbarChip("Find") { toggleSearch(!isSearchOpen) })
-        toolbar.addView(toolbarChip("←") { moveCursor(-1) })
-        toolbar.addView(toolbarChip("→") { moveCursor(1) })
-        toolbar.addView(toolbarChip("Save") { saveCurrentFile() })
-        toolbar.addView(toolbarChip(if (isDark) "☀" else "☾") { toggleTheme() })
-        toolbar.addView(toolbarChip("Home") { showStartMenuStep("home") })
+        val iconActive = textBody()
+        val iconMuted = if (isDark) Color.parseColor("#636E7B") else Color.parseColor("#94A3B8")
+
+        toolbar.addView(toolbarIconBtn(R.drawable.tb_paste, iconActive) { pasteFromClipboard() })
+        val undoBtnPair = toolbarIconBtnRef(R.drawable.tb_undo, iconMuted) { applyUndo() }
+        undoIconView = undoBtnPair.second
+        toolbar.addView(undoBtnPair.first)
+        val redoBtnPair = toolbarIconBtnRef(R.drawable.tb_redo, iconMuted) { applyRedo() }
+        redoIconView = redoBtnPair.second
+        toolbar.addView(redoBtnPair.first)
+        toolbar.addView(toolbarIconBtn(R.drawable.tb_search, iconActive) { toggleSearch(!isSearchOpen) })
+        toolbar.addView(toolbarIconBtn(R.drawable.tb_left, iconActive) { moveCursor(-1) })
+        toolbar.addView(toolbarIconBtn(R.drawable.tb_right, iconActive) { moveCursor(1) })
+        toolbar.addView(toolbarIconBtn(R.drawable.tb_save, iconActive) { saveCurrentFile() })
+        toolbar.addView(toolbarIconBtn(R.drawable.tb_run, iconActive) {
+            Toast.makeText(this, "Build APK segera hadir di versi native", Toast.LENGTH_SHORT).show()
+        })
+        toolbar.addView(toolbarIconBtn(R.drawable.tb_close, iconActive) { closeTab(activePath) })
         toolbarScroll.addView(toolbar)
 
         editorScreen.addView(toolbarScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(16) })
+        ).apply {
+            bottomMargin = dp(16)
+            leftMargin = dp(12)
+            rightMargin = dp(12)
+        })
 
         rootFrame.addView(editorScreen, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
+    }
+
+    private fun toolbarIconBtn(resId: Int, tintColor: Int, onClick: () -> Unit): FrameLayout {
+        return toolbarIconBtnRef(resId, tintColor, onClick).first
+    }
+
+    private fun toolbarIconBtnRef(resId: Int, tintColor: Int, onClick: () -> Unit): Pair<FrameLayout, ImageView> {
+        val iv = ImageView(this).apply {
+            setImageResource(resId)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setColorFilter(tintColor, PorterDuff.Mode.SRC_IN)
+        }
+        val wrap = FrameLayout(this).apply {
+            setOnClickListener { onClick() }
+            addView(iv, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                marginEnd = dp(2)
+            }
+        }
+        return Pair(wrap, iv)
+    }
+
+    private fun updateHistoryIcons() {
+        if (!::undoIconView.isInitialized || !::redoIconView.isInitialized) return
+        val activeColor = textBody()
+        val mutedColor = if (isDark) Color.parseColor("#636E7B") else Color.parseColor("#94A3B8")
+        val canUndo = NativeCore.nativeCanUndo(activePath)
+        val canRedo = NativeCore.nativeCanRedo(activePath)
+        undoIconView.setColorFilter(if (canUndo) activeColor else mutedColor, PorterDuff.Mode.SRC_IN)
+        redoIconView.setColorFilter(if (canRedo) activeColor else mutedColor, PorterDuff.Mode.SRC_IN)
     }
 
     private fun toolbarChip(label: String, onClick: () -> Unit): TextView {
@@ -1365,6 +1410,7 @@ class MainActivity : Activity() {
         updateLineNumbers()
         renderTabs()
         renderFileTree()
+        updateHistoryIcons()
     }
 
     private fun saveCurrentFile(silent: Boolean = false) {
@@ -1373,6 +1419,7 @@ class MainActivity : Activity() {
         persistActiveFileToSavedProject(activePath, text)
         dirtyPaths.remove(activePath)
         renderTabs()
+        updateHistoryIcons()
         if (!silent) Toast.makeText(this, "Tersimpan di Rust Core", Toast.LENGTH_SHORT).show()
     }
 
@@ -1431,6 +1478,7 @@ class MainActivity : Activity() {
         codeEditor.setText(NativeCore.nativeUndo(activePath))
         suppressWatcher = false
         updateLineNumbers()
+        updateHistoryIcons()
     }
 
     private fun applyRedo() {
@@ -1439,6 +1487,7 @@ class MainActivity : Activity() {
         codeEditor.setText(NativeCore.nativeRedo(activePath))
         suppressWatcher = false
         updateLineNumbers()
+        updateHistoryIcons()
     }
 
     private fun moveCursor(delta: Int) {
