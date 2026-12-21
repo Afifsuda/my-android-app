@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build CloudIDE Native APK (Kotlin + Rust arm64)
 
 on:
   workflow_dispatch:
@@ -19,10 +19,25 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Set up Rust (arm64-v8a Android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build Rust Core .so (arm64-v8a)
+        run: |
+          mkdir -p app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '9.5.0'
           cache-read-only: false
 
       - name: Restore Debug Keystore
@@ -30,9 +45,14 @@ jobs:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           mkdir -p ~/.android
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Secret DEBUG_KEYSTORE_BASE64 belum diisi! Tambahkan secret tersebut di Settings > Secrets and variables > Actions agar APK selalu memakai kunci permanen dan bisa di-update tanpa uninstall."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+
+      - name: Clean Leftover Compose Sources
+        run: rm -rf app/src/main/kotlin/com/example/app
 
       - name: Build Release APK (arm64)
         run: gradle assembleRelease --build-cache --no-daemon
@@ -40,8 +60,8 @@ jobs:
       - name: Upload APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Release APK #${{ github.run_number }}
+          tag_name: nativeide-build-${{ github.run_number }}
+          name: CloudIDE Native (Kotlin+Rust) APK #${{ github.run_number }}
           make_latest: true
           files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true
