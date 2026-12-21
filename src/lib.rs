@@ -325,3 +325,13 @@ pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeCanRedo(
         .unwrap_or(false);
     if ok { JNI_TRUE } else { JNI_FALSE }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeClearFiles(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    let mut guard = state().lock().unwrap();
+    guard.files.clear();
+    JNI_TRUE
+}
