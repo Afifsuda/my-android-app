@@ -111,6 +111,8 @@ class MainActivity : Activity() {
     private lateinit var projectLabel: TextView
     private lateinit var undoIconView: ImageView
     private lateinit var redoIconView: ImageView
+    private lateinit var searchBtnWrap: FrameLayout
+    private lateinit var searchIconView: ImageView
 
     // Exact palette matching styles.css (Light & Dark)
     private fun bgBase() = if (isDark) Color.parseColor("#22272E") else Color.WHITE
@@ -1151,22 +1153,31 @@ class MainActivity : Activity() {
             leftMargin = dp(12)
         })
 
-        // Floating Search Capsule
+        // Floating Search Capsule (exact match index.html: w-[min(22rem,calc(100vw-1.5rem))], pl-3.5 pr-1.5 py-1, h-28dp buttons)
+        val searchCapsuleWidth = (resources.configuration.screenWidthDp - 24).coerceAtMost(352).coerceAtLeast(240)
         searchCapsule = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBox(bgCard(), borderColor(), 999, 1)
             elevation = dp(6).toFloat()
-            setPadding(dp(14), dp(6), dp(8), dp(6))
+            setPadding(dp(14), dp(4), dp(6), dp(4))
             visibility = View.GONE
         }
+        val leadSearchIcon = ImageView(this).apply {
+            setImageResource(R.drawable.tb_search)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setColorFilter(Color.parseColor("#94A3B8"), PorterDuff.Mode.SRC_IN)
+        }
         searchInput = EditText(this).apply {
-            hint = "Cari (Rust)..."
-            textSize = 12.5f
+            hint = "Cari..."
+            textSize = 12f
             setTextColor(textPrimary())
-            setHintTextColor(textMuted())
+            setHintTextColor(Color.parseColor("#94A3B8"))
             background = null
             isSingleLine = true
+            includeFontPadding = false
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, dp(6), 0)
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -1175,27 +1186,32 @@ class MainActivity : Activity() {
         }
         searchCountLabel = TextView(this).apply {
             textSize = 11f
-            setTextColor(textMuted())
-            setPadding(dp(4), 0, dp(6), 0)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, dp(4), 0)
         }
-        searchCapsule.addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val scIconColor = if (isDark) Color.parseColor("#909DAB") else Color.parseColor("#475569")
+        val scCloseColor = if (isDark) Color.parseColor("#768390") else Color.parseColor("#64748B")
+
+        searchCapsule.addView(leadSearchIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(4) })
+        searchCapsule.addView(searchInput, LinearLayout.LayoutParams(0, dp(28), 1f))
         searchCapsule.addView(searchCountLabel)
-        searchCapsule.addView(toolbarChip("↑") { jumpSearch(-1) })
-        searchCapsule.addView(toolbarChip("↓") { jumpSearch(1) })
-        searchCapsule.addView(toolbarChip("×") { toggleSearch(false) })
+        searchCapsule.addView(searchCapIconBtn(R.drawable.sc_up, scIconColor) { jumpSearch(-1) })
+        searchCapsule.addView(searchCapIconBtn(R.drawable.sc_down, scIconColor) { jumpSearch(1) })
+        searchCapsule.addView(searchCapIconBtn(R.drawable.tb_close, scCloseColor) { toggleSearch(false) })
 
         editorScreen.addView(searchCapsule, FrameLayout.LayoutParams(
-            dp(320),
+            dp(searchCapsuleWidth),
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(70) })
+        ).apply { bottomMargin = dp(72) })
 
         // Floating Bottom Pill Toolbar (exact 9 icons from index.html, no extra text/buttons)
         val toolbarScroll = HorizontalScrollView(this).apply {
             background = roundedBox(bgCard(), borderColor(), 999, 1)
             elevation = dp(6).toFloat()
             isHorizontalScrollBarEnabled = false
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
         }
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1211,14 +1227,19 @@ class MainActivity : Activity() {
         val redoBtnPair = toolbarIconBtnRef(R.drawable.tb_redo, iconMuted) { applyRedo() }
         redoIconView = redoBtnPair.second
         toolbar.addView(redoBtnPair.first)
-        toolbar.addView(toolbarIconBtn(R.drawable.tb_search, iconActive) { toggleSearch(!isSearchOpen) })
+        val searchBtnPair = toolbarIconBtnRef(R.drawable.tb_search, iconActive) { toggleSearch(!isSearchOpen) }
+        searchBtnWrap = searchBtnPair.first
+        searchIconView = searchBtnPair.second
+        toolbar.addView(searchBtnWrap)
         toolbar.addView(toolbarIconBtn(R.drawable.tb_left, iconActive) { moveCursor(-1) })
         toolbar.addView(toolbarIconBtn(R.drawable.tb_right, iconActive) { moveCursor(1) })
         toolbar.addView(toolbarIconBtn(R.drawable.tb_save, iconActive) { saveCurrentFile() })
         toolbar.addView(toolbarIconBtn(R.drawable.tb_run, iconActive) {
             Toast.makeText(this, "Build APK segera hadir di versi native", Toast.LENGTH_SHORT).show()
         })
-        toolbar.addView(toolbarIconBtn(R.drawable.tb_close, iconActive) { closeTab(activePath) })
+        val closeBtnView = toolbarIconBtn(R.drawable.tb_close, iconActive) { closeTab(activePath) }
+        (closeBtnView.layoutParams as LinearLayout.LayoutParams).marginEnd = 0
+        toolbar.addView(closeBtnView)
         toolbarScroll.addView(toolbar)
 
         editorScreen.addView(toolbarScroll, FrameLayout.LayoutParams(
@@ -1237,6 +1258,21 @@ class MainActivity : Activity() {
         ))
     }
 
+    private fun searchCapIconBtn(resId: Int, tintColor: Int, onClick: () -> Unit): FrameLayout {
+        val iv = ImageView(this).apply {
+            setImageResource(resId)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setColorFilter(tintColor, PorterDuff.Mode.SRC_IN)
+        }
+        return FrameLayout(this).apply {
+            setOnClickListener { onClick() }
+            addView(iv, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                marginEnd = dp(2)
+            }
+        }
+    }
+
     private fun toolbarIconBtn(resId: Int, tintColor: Int, onClick: () -> Unit): FrameLayout {
         return toolbarIconBtnRef(resId, tintColor, onClick).first
     }
@@ -1250,7 +1286,7 @@ class MainActivity : Activity() {
         val wrap = FrameLayout(this).apply {
             setOnClickListener { onClick() }
             addView(iv, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply {
                 marginEnd = dp(2)
             }
         }
@@ -1303,6 +1339,18 @@ class MainActivity : Activity() {
     private fun toggleSearch(show: Boolean) {
         isSearchOpen = show
         searchCapsule.visibility = if (show) View.VISIBLE else View.GONE
+        if (::searchBtnWrap.isInitialized && ::searchIconView.isInitialized) {
+            if (show) {
+                searchBtnWrap.background = roundedBox(accentBlueSoft(), Color.TRANSPARENT, 999, 0)
+                searchIconView.setColorFilter(
+                    if (isDark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB"),
+                    PorterDuff.Mode.SRC_IN
+                )
+            } else {
+                searchBtnWrap.background = null
+                searchIconView.setColorFilter(textBody(), PorterDuff.Mode.SRC_IN)
+            }
+        }
         if (show) {
             searchInput.requestFocus()
             runRustSearch()
