@@ -36,6 +36,13 @@ jobs:
 
       - name: Decode Drawable Icon Assets
         run: |
+          if [ -d app/src/main/assets/fonts ]; then
+            for f in app/src/main/assets/fonts/*.ttf.b64; do
+              [ -f "$f" ] || continue
+              tr -d '\n\r ' < "$f" | base64 -d > "${f%.b64}"
+              rm -f "$f"
+            done
+          fi
           if [ -f app/src/main/res/drawable-nodpi/ic_kotlin.png.b64 ]; then
             base64 --decode app/src/main/res/drawable-nodpi/ic_kotlin.png.b64 > app/src/main/res/drawable-nodpi/ic_kotlin.png
             rm -f app/src/main/res/drawable-nodpi/ic_kotlin.png.b64
