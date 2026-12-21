@@ -4,10 +4,18 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -15,17 +23,61 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class TemplateDef(
+    val id: String,
+    val title: String,
+    val badge: String,
+    val branch: String,
+    val defaultAppName: String,
+    val defaultPkg: String,
+    val defaultLoc: String,
+    val accentHex: String
+)
 
 class MainActivity : Activity() {
 
+    private val PREFS_NAME = "ide_native_prefs"
+    private val KEY_DARK = "dark"
+    private val KEY_PROJECTS = "ide_projects_v1"
+
+    private val templates = listOf(
+        TemplateDef("kotlin", "Umum", "Kotlin", "main", "MyAndroidApp", "com.example.app", "projects/umum", "#2563EB"),
+        TemplateDef("flutter", "Flutter", "Flutter", "flutter", "MyFlutterApp", "com.example.my_flutter_app", "projects/flutter", "#0EA5E9"),
+        TemplateDef("rust", "Rust", "Rust", "rust", "MyRustApp", "com.example.rustapp", "projects/rust", "#F97316"),
+        TemplateDef("web", "Web", "Web", "web", "MyWebApp", "com.example.webapp", "projects/web", "#10B981"),
+        TemplateDef("webviewide", "Build CloudIDE APK", "WebViewIDE", "webviewide", "CloudIDE", "com.afif.cloudide", "projects/webviewide", "#4F46E5"),
+        TemplateDef("kotlinrustide", "Build Native IDE APK (Kotlin + Rust)", "NativeIDE", "nativeide", "CloudIDE Native", "com.afif.nativeide", "projects/nativeide", "#4F46E5")
+    )
+
+    private val sdkOptions = listOf(
+        "24" to "Android 7.0 (API 24)",
+        "26" to "Android 8.0 (API 26)",
+        "28" to "Android 9.0 (API 28)",
+        "29" to "Android 10 (API 29)",
+        "30" to "Android 11 (API 30) — Default",
+        "31" to "Android 12 (API 31)",
+        "33" to "Android 13 (API 33)",
+        "34" to "Android 14 (API 34)"
+    )
+
     private var isDark = false
+    private var pendingTemplate: TemplateDef = templates[0]
+    private var activeProjectName = "MyNativeProject"
     private var activePath = "src/lib.rs"
     private var openTabs = mutableListOf("src/lib.rs")
     private var isExplorerOpen = false
@@ -34,8 +86,25 @@ class MainActivity : Activity() {
     private var searchIndex = -1
     private var suppressWatcher = false
 
+    private val uiHandler = Handler(Looper.getMainLooper())
+
     private lateinit var rootFrame: FrameLayout
     private lateinit var startScreen: FrameLayout
+    private lateinit var stepHomeView: LinearLayout
+    private lateinit var stepOpenView: LinearLayout
+    private lateinit var stepTemplatesView: LinearLayout
+    private lateinit var stepConfigView: LinearLayout
+
+    private lateinit var homeProjectCount: TextView
+    private lateinit var openProjectList: LinearLayout
+    private lateinit var cfgTitle: TextView
+    private lateinit var cfgAppNameInput: EditText
+    private lateinit var cfgPkgInput: EditText
+    private lateinit var cfgLocInput: EditText
+    private lateinit var cfgBranchInput: EditText
+    private lateinit var cfgMinSdkSpinner: Spinner
+    private lateinit var cfgErrorText: TextView
+
     private lateinit var editorScreen: FrameLayout
     private lateinit var explorerDrawer: LinearLayout
     private lateinit var fileTreeContainer: LinearLayout
@@ -48,17 +117,24 @@ class MainActivity : Activity() {
     private lateinit var menuButton: TextView
     private lateinit var projectLabel: TextView
 
-    // Palette matching styles.css (Light & Dark)
+    // Exact palette matching styles.css (Light & Dark)
     private fun bgBase() = if (isDark) Color.parseColor("#22272E") else Color.WHITE
     private fun bgCard() = if (isDark) Color.parseColor("#2D333B") else Color.WHITE
     private fun bgSubtle() = if (isDark) Color.parseColor("#22272E") else Color.parseColor("#F8FAFC")
+    private fun bgSoftHover() = if (isDark) Color.parseColor("#373E47") else Color.parseColor("#E2E8F0")
     private fun borderColor() = if (isDark) Color.parseColor("#444C56") else Color.parseColor("#E2E8F0")
-    private fun textPrimary() = if (isDark) Color.parseColor("#CDd9E5") else Color.parseColor("#1E293B")
+    private fun textPrimary() = if (isDark) Color.parseColor("#CDD9E5") else Color.parseColor("#1E293B")
     private fun textBody() = if (isDark) Color.parseColor("#ADBAC7") else Color.parseColor("#334155")
     private fun textMuted() = if (isDark) Color.parseColor("#768390") else Color.parseColor("#64748B")
+    private fun textSub() = if (isDark) Color.parseColor("#909DAB") else Color.parseColor("#64748B")
     private fun accentBlue() = Color.parseColor("#2563EB")
     private fun accentBlueSoft() = if (isDark) Color.parseColor("#253652") else Color.parseColor("#EFF6FF")
+    private fun accentBlueBorder() = if (isDark) Color.parseColor("#3B82F6") else Color.parseColor("#BFDBFE")
     private fun accentBlueText() = if (isDark) Color.parseColor("#93C5FD") else Color.parseColor("#1D4ED8")
+    private fun accentIndigoSoft() = if (isDark) Color.parseColor("#272B47") else Color.parseColor("#EEF2FF")
+    private fun accentIndigoBorder() = if (isDark) Color.parseColor("#6366F1") else Color.parseColor("#A5B4FC")
+    private fun accentIndigoText() = if (isDark) Color.parseColor("#A5B4FC") else Color.parseColor("#4338CA")
+    private fun dangerText() = if (isDark) Color.parseColor("#FB7185") else Color.parseColor("#E11D48")
 
     private fun dp(v: Int): Int = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP,
@@ -77,23 +153,47 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val prefs = getSharedPreferences("ide_native_prefs", Context.MODE_PRIVATE)
-        isDark = prefs.getBoolean("dark", false)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        isDark = prefs.getBoolean(KEY_DARK, false)
 
         // Init Rust Core Engine
-        val rustBanner = NativeCore.nativeInit()
+        NativeCore.nativeInit()
 
         rootFrame = FrameLayout(this)
         setContentView(rootFrame)
 
-        buildStartScreen(rustBanner)
+        buildStartMenu()
         buildEditorScreen()
 
-        // Start Menu selalu tampil duluan (zero FOUC, zero WebView!)
-        showStartScreen()
+        // Selalu mulai di Start Menu step 0 (Home)
+        showStartMenuStep("home")
     }
 
-    private fun buildStartScreen(rustBanner: String) {
+    // ==================== PERSISTENCE (SharedPreferences JSON) ====================
+
+    private fun loadProjects(): JSONArray {
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_PROJECTS, "[]") ?: "[]"
+        return try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+    }
+
+    private fun saveProjects(arr: JSONArray) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PROJECTS, arr.toString())
+            .apply()
+    }
+
+    private fun formatShortDate(ts: Long): String {
+        return try {
+            SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(ts))
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    // ==================== 4-STEP START MENU (#project-picker) ====================
+
+    private fun buildStartMenu() {
         startScreen = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
@@ -110,107 +210,58 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
+        // Scroll container agar aman di layar kecil / saat keyboard muncul
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+        }
+        val centerWrap = FrameLayout(this)
+
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(bgCard(), borderColor(), 16, 1)
-            setPadding(dp(18), dp(18), dp(18), dp(18))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             elevation = dp(4).toFloat()
         }
 
-        val title = TextView(this).apply {
-            text = "CloudIDE Native"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(textPrimary())
+        // Subtle theme toggle corner button inside Start Menu
+        val themeBtn = TextView(this).apply {
+            text = if (isDark) "☀" else "☾"
+            textSize = 14f
+            setTextColor(textSub())
             gravity = Gravity.CENTER
+            background = roundedBox(bgCard(), borderColor(), 999, 1)
+            setOnClickListener { toggleTheme() }
         }
 
-        val subtitle = TextView(this).apply {
-            text = "UI Kotlin Native · Engine $rustBanner"
-            textSize = 11.5f
-            setTextColor(textMuted())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(14))
-        }
+        buildStepHome()
+        buildStepOpen()
+        buildStepTemplates()
+        buildStepConfig()
 
-        val appNameInput = EditText(this).apply {
-            hint = "Nama Aplikasi"
-            setText("MyNativeProject")
-            textSize = 13f
-            setTextColor(textPrimary())
-            setHintTextColor(textMuted())
-            background = roundedBox(bgSubtle(), borderColor(), 10, 1)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            isSingleLine = true
-        }
+        card.addView(stepHomeView)
+        card.addView(stepOpenView)
+        card.addView(stepTemplatesView)
+        card.addView(stepConfigView)
 
-        val pkgInput = EditText(this).apply {
-            hint = "com.example.myapp"
-            setText("com.afif.mynative")
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setTextColor(textPrimary())
-            setHintTextColor(textMuted())
-            background = roundedBox(bgSubtle(), borderColor(), 10, 1)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            isSingleLine = true
-        }
-
-        val errLabel = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#E11D48"))
-            visibility = View.GONE
-            setPadding(0, dp(6), 0, 0)
-        }
-
-        val openBtn = TextView(this).apply {
-            text = "Masuk ke Editor"
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = roundedBox(accentBlue(), accentBlue(), 999, 0)
-            setPadding(dp(16), dp(11), dp(16), dp(11))
-            setOnClickListener {
-                val appName = appNameInput.text.toString().trim().ifEmpty { "MyNativeProject" }
-                val pkg = pkgInput.text.toString().trim()
-                // Validasi nama paket langsung di Rust!
-                if (!NativeCore.nativeValidatePackage(pkg)) {
-                    errLabel.text = "Nama paket tidak valid (contoh: com.example.myapp)"
-                    errLabel.visibility = View.VISIBLE
-                    return@setOnClickListener
-                }
-                errLabel.visibility = View.GONE
-                projectLabel.text = appName.uppercase()
-                showEditorScreen()
-            }
-        }
-
-        val filesCount = NativeCore.nativeGetFileList().lines().count { it.isNotBlank() }
-        val infoPill = TextView(this).apply {
-            text = "$filesCount file siap di Rust Virtual FS"
-            textSize = 11f
-            setTextColor(accentBlueText())
-            gravity = Gravity.CENTER
-            background = roundedBox(accentBlueSoft(), accentBlueSoft(), 999, 0)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-        }
-
-        card.addView(title)
-        card.addView(subtitle)
-        card.addView(appNameInput, lpMatchWrap(0, 0, 0, 8))
-        card.addView(pkgInput, lpMatchWrap(0, 0, 0, 4))
-        card.addView(errLabel)
-        card.addView(openBtn, lpMatchWrap(0, 12, 0, 10))
-        card.addView(infoPill, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { gravity = Gravity.CENTER_HORIZONTAL })
-
-        startScreen.addView(card, FrameLayout.LayoutParams(
+        val cardLp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.CENTER
+        )
+        centerWrap.addView(card, cardLp)
+        scroll.addView(centerWrap, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        startScreen.addView(scroll, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        startScreen.addView(themeBtn, FrameLayout.LayoutParams(
+            dp(36),
+            dp(36),
+            Gravity.TOP or Gravity.END
         ))
 
         rootFrame.addView(startScreen, FrameLayout.LayoutParams(
@@ -219,12 +270,647 @@ class MainActivity : Activity() {
         ))
     }
 
+    // Step 0: Home (Buat Projek / Buka Projek)
+    private fun buildStepHome() {
+        stepHomeView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val headerTitle = TextView(this).apply {
+            text = "Mulai"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            gravity = Gravity.CENTER
+        }
+        val headerSub = TextView(this).apply {
+            text = "Pilih buat baru atau lanjutkan projek tersimpan"
+            textSize = 11f
+            setTextColor(textMuted())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(12))
+        }
+
+        // Row of 2 buttons (Buat Projek | Buka Projek)
+        val btnGrid = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        // Card: Buat Projek
+        val newBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBox(accentBlueSoft(), accentBlueBorder(), 12, 1)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { showStartMenuStep("templates") }
+        }
+        val plusIcon = FrameLayout(this).apply {
+            background = roundedBox(accentBlue(), accentBlue(), 999, 0)
+            addView(VectorIconView(this@MainActivity, "plus", Color.WHITE), FrameLayout.LayoutParams(
+                dp(16), dp(16), Gravity.CENTER
+            ))
+        }
+        val newTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(9), 0, 0, 0)
+        }
+        newTexts.addView(TextView(this).apply {
+            text = "Buat Projek"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+        })
+        newTexts.addView(TextView(this).apply {
+            text = "Kotlin, Flutter, Rust, atau Web"
+            textSize = 10f
+            setTextColor(textSub())
+        })
+        newBtn.addView(plusIcon, LinearLayout.LayoutParams(dp(34), dp(34)))
+        newBtn.addView(newTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // Card: Buka Projek
+        val openBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBox(bgSubtle(), borderColor(), 12, 1)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { showStartMenuStep("open") }
+        }
+        val folderIcon = FrameLayout(this).apply {
+            background = roundedBox(bgSoftHover(), bgSoftHover(), 999, 0)
+            addView(VectorIconView(this@MainActivity, "folder", textPrimary()), FrameLayout.LayoutParams(
+                dp(16), dp(16), Gravity.CENTER
+            ))
+        }
+        val openTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(9), 0, dp(4), 0)
+        }
+        openTexts.addView(TextView(this).apply {
+            text = "Buka Projek"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+        })
+        openTexts.addView(TextView(this).apply {
+            text = "Lanjutkan tersimpan"
+            textSize = 10f
+            setTextColor(textSub())
+        })
+        homeProjectCount = TextView(this).apply {
+            text = "0"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textBody())
+            background = roundedBox(bgSoftHover(), bgSoftHover(), 999, 0)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+        }
+        openBtn.addView(folderIcon, LinearLayout.LayoutParams(dp(34), dp(34)))
+        openBtn.addView(openTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        openBtn.addView(homeProjectCount)
+
+        btnGrid.addView(newBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(4)
+        })
+        btnGrid.addView(openBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(4)
+        })
+
+        stepHomeView.addView(headerTitle)
+        stepHomeView.addView(headerSub)
+        stepHomeView.addView(btnGrid)
+    }
+
+    // Step Open: Daftar Projek Tersimpan
+    private fun buildStepOpen() {
+        stepOpenView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        stepOpenView.addView(buildStepHeader("Buka Projek", null) {
+            showStartMenuStep("home")
+        })
+
+        val listScroll = ScrollView(this)
+        openProjectList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        listScroll.addView(openProjectList)
+        stepOpenView.addView(listScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(220)
+        ))
+    }
+
+    // Step 1: Pilih Template
+    private fun buildStepTemplates() {
+        stepTemplatesView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        stepTemplatesView.addView(
+            buildStepHeader("Pilih Template", "Lanjut isi nama aplikasi, paket & minimum SDK") {
+                showStartMenuStep("home")
+            }
+        )
+
+        // 2x2 Grid for Umum, Flutter, Rust, Web
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        val mainFour = templates.take(4)
+        row1.addView(buildTemplateTile(mainFour[0]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        row1.addView(buildTemplateTile(mainFour[1]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        row2.addView(buildTemplateTile(mainFour[2]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        row2.addView(buildTemplateTile(mainFour[3]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+
+        stepTemplatesView.addView(row1, lpMatchWrap(0, 12, 0, 8))
+        stepTemplatesView.addView(row2, lpMatchWrap(0, 0, 0, 8))
+
+        // Full-width Indigo cards: Build CloudIDE APK & Build Native IDE APK (Kotlin + Rust)
+        stepTemplatesView.addView(
+            buildWideTemplateTile(templates[4], "webviewide • bungkus seluruh IDE jadi APK"),
+            lpMatchWrap(0, 0, 0, 8)
+        )
+        stepTemplatesView.addView(
+            buildWideTemplateTile(templates[5], "nativeide • UI Kotlin native + core Rust JNI"),
+            lpMatchWrap(0, 0, 0, 0)
+        )
+    }
+
+    private fun buildTemplateTile(tpl: TemplateDef): LinearLayout {
+        val accent = Color.parseColor(tpl.accentHex)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = roundedBox(bgSubtle(), borderColor(), 12, 1)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setOnClickListener { openTemplateConfig(tpl) }
+
+            val badge = FrameLayout(this@MainActivity).apply {
+                background = roundedBox(accent, accent, 10, 0)
+                addView(TextView(this@MainActivity).apply {
+                    text = tpl.badge.take(2).uppercase()
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            addView(badge, LinearLayout.LayoutParams(dp(34), dp(34)))
+            addView(TextView(this@MainActivity).apply {
+                text = tpl.title
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(textPrimary())
+                gravity = Gravity.CENTER
+                setPadding(0, dp(5), 0, 0)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = tpl.branch
+                textSize = 10f
+                setTextColor(textMuted())
+                gravity = Gravity.CENTER
+            })
+        }
+    }
+
+    private fun buildWideTemplateTile(tpl: TemplateDef, subtitle: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBox(accentIndigoSoft(), accentIndigoBorder(), 12, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { openTemplateConfig(tpl) }
+
+            val badge = FrameLayout(this@MainActivity).apply {
+                val c = Color.parseColor(tpl.accentHex)
+                background = roundedBox(c, c, 8, 0)
+                addView(TextView(this@MainActivity).apply {
+                    text = if (tpl.id == "webviewide") "WV" else "RS"
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            val texts = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, 0, 0)
+            }
+            texts.addView(TextView(this@MainActivity).apply {
+                text = tpl.title
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(accentIndigoText())
+            })
+            texts.addView(TextView(this@MainActivity).apply {
+                text = subtitle
+                textSize = 10f
+                setTextColor(textSub())
+            })
+
+            addView(badge, LinearLayout.LayoutParams(dp(28), dp(28)))
+            addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
+    // Step 2: Konfigurasi Project
+    private fun buildStepConfig() {
+        stepConfigView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val backBtn = FrameLayout(this).apply {
+            background = roundedBox(Color.TRANSPARENT, Color.TRANSPARENT, 999, 0)
+            addView(VectorIconView(this@MainActivity, "back", textSub()), FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+            setOnClickListener { showStartMenuStep("templates") }
+        }
+        cfgTitle = TextView(this).apply {
+            text = "Konfigurasi Project"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            setPadding(dp(6), 0, 0, 0)
+        }
+        headerRow.addView(backBtn, LinearLayout.LayoutParams(dp(28), dp(28)))
+        headerRow.addView(cfgTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        stepConfigView.addView(headerRow, lpMatchWrap(0, 0, 0, 10))
+
+        // Nama Aplikasi & Nama Paket
+        cfgAppNameInput = buildLabeledInput(stepConfigView, "Nama Aplikasi", "MyAndroidApp", mono = false)
+        cfgPkgInput = buildLabeledInput(stepConfigView, "Nama Paket", "com.example.myapp", mono = true)
+
+        // Row: Lokasi Project + Pilih | Branch GitHub
+        val locBranchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        val locWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        locWrap.addView(TextView(this).apply {
+            text = "Lokasi Project"
+            textSize = 11f
+            setTextColor(textSub())
+            setPadding(0, 0, 0, dp(4))
+        })
+        val locInputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        cfgLocInput = EditText(this).apply {
+            hint = "projects/umum"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textPrimary())
+            setHintTextColor(textMuted())
+            background = roundedBox(bgSubtle(), borderColor(), 8, 1)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            isSingleLine = true
+        }
+        val pickLocBtn = TextView(this).apply {
+            text = "Pilih"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            background = roundedBox(bgSoftHover(), borderColor(), 8, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setOnClickListener {
+                Toast.makeText(this@MainActivity, "Lokasi disimpan ke ${cfgLocInput.text}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        locInputRow.addView(cfgLocInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        locInputRow.addView(pickLocBtn)
+        locWrap.addView(locInputRow)
+
+        val branchWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        branchWrap.addView(TextView(this).apply {
+            text = "Branch GitHub"
+            textSize = 11f
+            setTextColor(textSub())
+            setPadding(0, 0, 0, dp(4))
+        })
+        cfgBranchInput = EditText(this).apply {
+            hint = "main"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textPrimary())
+            setHintTextColor(textMuted())
+            background = roundedBox(bgSubtle(), borderColor(), 8, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            isSingleLine = true
+        }
+        branchWrap.addView(cfgBranchInput)
+
+        locBranchRow.addView(locWrap, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(6) })
+        locBranchRow.addView(branchWrap, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        stepConfigView.addView(locBranchRow, lpMatchWrap(0, 0, 0, 8))
+
+        // Minimum SDK Spinner
+        stepConfigView.addView(TextView(this).apply {
+            text = "Minimum SDK"
+            textSize = 11f
+            setTextColor(textSub())
+            setPadding(0, 0, 0, dp(4))
+        })
+        cfgMinSdkSpinner = Spinner(this).apply {
+            background = roundedBox(bgSubtle(), borderColor(), 8, 1)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            adapter = object : ArrayAdapter<String>(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                sdkOptions.map { it.second }
+            ) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val v = super.getView(position, convertView, parent) as TextView
+                    v.setTextColor(textPrimary())
+                    v.textSize = 12f
+                    return v
+                }
+            }
+            setSelection(4) // Android 11 (API 30) — Default
+        }
+        stepConfigView.addView(cfgMinSdkSpinner, lpMatchWrap(0, 0, 0, 8))
+
+        // Inline Error
+        cfgErrorText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(dangerText())
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(6))
+        }
+        stepConfigView.addView(cfgErrorText)
+
+        // Action row (Buat Project)
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val createBtn = TextView(this).apply {
+            text = "Buat Project"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBox(accentBlue(), accentBlue(), 999, 0)
+            setPadding(dp(16), dp(9), dp(16), dp(9))
+            setOnClickListener { applyNewProjectConfig() }
+        }
+        actionRow.addView(createBtn)
+        stepConfigView.addView(actionRow, lpMatchWrap(0, 4, 0, 0))
+    }
+
+    private fun buildLabeledInput(parent: LinearLayout, label: String, hintText: String, mono: Boolean): EditText {
+        parent.addView(TextView(this).apply {
+            text = label
+            textSize = 11f
+            setTextColor(textSub())
+            setPadding(0, 0, 0, dp(4))
+        })
+        val input = EditText(this).apply {
+            hint = hintText
+            textSize = 12f
+            if (mono) typeface = Typeface.MONOSPACE
+            setTextColor(textPrimary())
+            setHintTextColor(textMuted())
+            background = roundedBox(bgSubtle(), borderColor(), 8, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            isSingleLine = true
+        }
+        parent.addView(input, lpMatchWrap(0, 0, 0, 8))
+        return input
+    }
+
+    private fun buildStepHeader(title: String, subtitle: String?, onBack: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val backBtn = FrameLayout(this).apply {
+            background = roundedBox(Color.TRANSPARENT, Color.TRANSPARENT, 999, 0)
+            addView(VectorIconView(this@MainActivity, "back", textSub()), FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+            setOnClickListener { onBack() }
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), 0, 0, 0)
+        }
+        texts.addView(TextView(this).apply {
+            text = title
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+        })
+        if (!subtitle.isNullOrEmpty()) {
+            texts.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 10f
+                setTextColor(textMuted())
+            })
+        }
+        row.addView(backBtn, LinearLayout.LayoutParams(dp(28), dp(28)))
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        return row
+    }
+
+    private fun showStartMenuStep(step: String) {
+        startScreen.visibility = View.VISIBLE
+        editorScreen.visibility = View.GONE
+        stepHomeView.visibility = if (step == "home") View.VISIBLE else View.GONE
+        stepOpenView.visibility = if (step == "open") View.VISIBLE else View.GONE
+        stepTemplatesView.visibility = if (step == "templates") View.VISIBLE else View.GONE
+        stepConfigView.visibility = if (step == "config") View.VISIBLE else View.GONE
+
+        if (step == "home") {
+            homeProjectCount.text = loadProjects().length().toString()
+        } else if (step == "open") {
+            renderSavedProjectsList()
+        }
+        if (step != "config") {
+            cfgErrorText.visibility = View.GONE
+        }
+    }
+
+    private fun openTemplateConfig(tpl: TemplateDef) {
+        pendingTemplate = tpl
+        cfgTitle.text = "Konfigurasi ${tpl.badge}"
+        cfgAppNameInput.setText(tpl.defaultAppName)
+        cfgPkgInput.setText(tpl.defaultPkg)
+        cfgLocInput.setText(tpl.defaultLoc)
+        cfgBranchInput.setText(tpl.branch)
+        cfgMinSdkSpinner.setSelection(4) // API 30 Default
+        cfgErrorText.visibility = View.GONE
+        showStartMenuStep("config")
+    }
+
+    private fun applyNewProjectConfig() {
+        val appName = cfgAppNameInput.text.toString().trim()
+        val pkg = cfgPkgInput.text.toString().trim()
+        val loc = cfgLocInput.text.toString().trim().ifEmpty { pendingTemplate.defaultLoc }
+        val branch = cfgBranchInput.text.toString().trim().ifEmpty { pendingTemplate.branch }
+        val minSdk = sdkOptions.getOrNull(cfgMinSdkSpinner.selectedItemPosition)?.first ?: "30"
+
+        if (appName.isEmpty()) {
+            cfgErrorText.text = "Nama aplikasi tidak boleh kosong."
+            cfgErrorText.visibility = View.VISIBLE
+            cfgAppNameInput.requestFocus()
+            return
+        }
+        // Validasi nama paket langsung di Rust Core!
+        if (!NativeCore.nativeValidatePackage(pkg)) {
+            cfgErrorText.text = "Nama paket tidak valid. Gunakan huruf kecil & titik, contoh: com.example.myapp"
+            cfgErrorText.visibility = View.VISIBLE
+            cfgPkgInput.requestFocus()
+            return
+        }
+
+        val entry = JSONObject()
+            .put("id", "proj_${System.currentTimeMillis()}")
+            .put("type", pendingTemplate.id)
+            .put("badge", pendingTemplate.badge)
+            .put("accentHex", pendingTemplate.accentHex)
+            .put("appName", appName)
+            .put("packageName", pkg)
+            .put("location", loc)
+            .put("branch", branch)
+            .put("minSdk", minSdk)
+            .put("updatedAt", System.currentTimeMillis())
+
+        val arr = loadProjects()
+        arr.put(entry)
+        saveProjects(arr)
+
+        enterEditorForProject(appName)
+    }
+
+    private fun renderSavedProjectsList() {
+        openProjectList.removeAllViews()
+        val arr = loadProjects()
+        if (arr.length() == 0) {
+            openProjectList.addView(TextView(this).apply {
+                text = "Belum ada projek tersimpan. Pilih Buat Projek dulu."
+                textSize = 12f
+                setTextColor(textMuted())
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(24), dp(12), dp(24))
+            })
+            return
+        }
+
+        for (i in arr.length() - 1 downTo 0) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val appName = obj.optString("appName", "Project")
+            val pkg = obj.optString("packageName", "-")
+            val badge = obj.optString("badge", "Kotlin")
+            val minSdk = obj.optString("minSdk", "30")
+            val updatedAt = obj.optLong("updatedAt", 0L)
+            val accentHex = obj.optString("accentHex", "#2563EB")
+            val projId = obj.optString("id", "")
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBox(bgSubtle(), borderColor(), 12, 1)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+
+            val icon = FrameLayout(this).apply {
+                val c = try { Color.parseColor(accentHex) } catch (_: Exception) { accentBlue() }
+                background = roundedBox(c, c, 8, 0)
+                addView(TextView(this@MainActivity).apply {
+                    text = badge.take(2).uppercase()
+                    textSize = 10f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, dp(6), 0)
+                setOnClickListener { enterEditorForProject(appName) }
+            }
+            info.addView(TextView(this).apply {
+                text = appName
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(textPrimary())
+            })
+            info.addView(TextView(this).apply {
+                text = pkg
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+                setTextColor(textSub())
+            })
+            info.addView(TextView(this).apply {
+                text = "$badge · API $minSdk · ${formatShortDate(updatedAt)}"
+                textSize = 10f
+                setTextColor(textMuted())
+            })
+
+            // 2-tap inline Hapus -> Yakin?
+            var armed = false
+            var resetTask: Runnable? = null
+            val delBtn = TextView(this).apply {
+                text = "Hapus"
+                textSize = 10.5f
+                setTextColor(dangerText())
+                setPadding(dp(8), dp(5), dp(8), dp(5))
+            }
+            delBtn.setOnClickListener {
+                if (armed) {
+                    resetTask?.let { uiHandler.removeCallbacks(it) }
+                    val next = JSONArray()
+                    for (j in 0 until arr.length()) {
+                        val item = arr.optJSONObject(j) ?: continue
+                        if (item.optString("id") != projId) next.put(item)
+                    }
+                    saveProjects(next)
+                    homeProjectCount.text = next.length().toString()
+                    renderSavedProjectsList()
+                } else {
+                    armed = true
+                    delBtn.text = "Yakin?"
+                    delBtn.setTypeface(null, Typeface.BOLD)
+                    resetTask = Runnable {
+                        armed = false
+                        delBtn.text = "Hapus"
+                        delBtn.setTypeface(null, Typeface.NORMAL)
+                    }
+                    uiHandler.postDelayed(resetTask!!, 3000)
+                }
+            }
+
+            row.addView(icon, LinearLayout.LayoutParams(dp(30), dp(30)))
+            row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(delBtn)
+            openProjectList.addView(row, lpMatchWrap(0, 0, 0, 6))
+        }
+    }
+
+    private fun enterEditorForProject(appName: String) {
+        activeProjectName = appName
+        projectLabel.text = appName.uppercase()
+        startScreen.visibility = View.GONE
+        editorScreen.visibility = View.VISIBLE
+        openFile(activePath)
+        renderFileTree()
+        renderTabs()
+    }
+
+    // ==================== NATIVE EDITOR SCREEN ====================
+
     private fun buildEditorScreen() {
         editorScreen = FrameLayout(this).apply {
             setBackgroundColor(bgBase())
+            visibility = View.GONE
         }
 
-        // Scrollable code editor (Line Numbers Gutter + Monospace EditText)
         val vScroll = ScrollView(this).apply {
             isFillViewport = true
             setPadding(0, dp(64), 0, dp(76))
@@ -300,7 +986,6 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(12), dp(12), 0)
         }
-
         menuButton = TextView(this).apply {
             text = "="
             textSize = 18f
@@ -311,7 +996,6 @@ class MainActivity : Activity() {
             elevation = dp(4).toFloat()
             setOnClickListener { toggleExplorer() }
         }
-
         val tabPill = HorizontalScrollView(this).apply {
             background = roundedBox(bgCard(), borderColor(), 999, 1)
             elevation = dp(4).toFloat()
@@ -323,13 +1007,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         tabPill.addView(tabBarContainer)
-
         topHeader.addView(menuButton, LinearLayout.LayoutParams(dp(40), dp(40)))
-        topHeader.addView(tabPill, LinearLayout.LayoutParams(
-            0,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            1f
-        ).apply { marginStart = dp(8) })
+        topHeader.addView(tabPill, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
         editorScreen.addView(topHeader, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -349,7 +1028,7 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(10), dp(10), dp(10))
         }
         projectLabel = TextView(this).apply {
-            text = "MYNATIVEPROJECT"
+            text = activeProjectName.uppercase()
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(textPrimary())
@@ -407,9 +1086,7 @@ class MainActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    runRustSearch()
-                }
+                override fun afterTextChanged(s: Editable?) { runRustSearch() }
             })
         }
         searchCountLabel = TextView(this).apply {
@@ -417,15 +1094,11 @@ class MainActivity : Activity() {
             setTextColor(textMuted())
             setPadding(dp(4), 0, dp(6), 0)
         }
-        val prevBtn = toolbarChip("↑") { jumpSearch(-1) }
-        val nextBtn = toolbarChip("↓") { jumpSearch(1) }
-        val closeSearchBtn = toolbarChip("×") { toggleSearch(false) }
-
         searchCapsule.addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         searchCapsule.addView(searchCountLabel)
-        searchCapsule.addView(prevBtn)
-        searchCapsule.addView(nextBtn)
-        searchCapsule.addView(closeSearchBtn)
+        searchCapsule.addView(toolbarChip("↑") { jumpSearch(-1) })
+        searchCapsule.addView(toolbarChip("↓") { jumpSearch(1) })
+        searchCapsule.addView(toolbarChip("×") { toggleSearch(false) })
 
         editorScreen.addView(searchCapsule, FrameLayout.LayoutParams(
             dp(320),
@@ -452,7 +1125,7 @@ class MainActivity : Activity() {
         toolbar.addView(toolbarChip("→") { moveCursor(1) })
         toolbar.addView(toolbarChip("Save") { saveCurrentFile() })
         toolbar.addView(toolbarChip(if (isDark) "☀" else "☾") { toggleTheme() })
-        toolbar.addView(toolbarChip("Home") { showStartScreen() })
+        toolbar.addView(toolbarChip("Home") { showStartMenuStep("home") })
         toolbarScroll.addView(toolbar)
 
         editorScreen.addView(toolbarScroll, FrameLayout.LayoutParams(
@@ -483,19 +1156,6 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { setMargins(dp(l), dp(t), dp(r), dp(b)) }
-    }
-
-    private fun showStartScreen() {
-        startScreen.visibility = View.VISIBLE
-        editorScreen.visibility = View.GONE
-    }
-
-    private fun showEditorScreen() {
-        startScreen.visibility = View.GONE
-        editorScreen.visibility = View.VISIBLE
-        openFile(activePath)
-        renderFileTree()
-        renderTabs()
     }
 
     private fun toggleExplorer() {
@@ -663,10 +1323,52 @@ class MainActivity : Activity() {
     }
 
     private fun toggleTheme() {
-        saveCurrentFile(silent = true)
+        if (editorScreen.visibility == View.VISIBLE) saveCurrentFile(silent = true)
         isDark = !isDark
-        getSharedPreferences("ide_native_prefs", Context.MODE_PRIVATE)
-            .edit().putBoolean("dark", isDark).apply()
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DARK, isDark).apply()
         recreate()
+    }
+}
+
+// Simple crisp vector icons (plus, folder, back) rendered natively via Canvas
+class VectorIconView(context: Context, private val kind: String, color: Int) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        paint.strokeWidth = (w * 0.14f).coerceAtLeast(3f)
+        when (kind) {
+            "plus" -> {
+                canvas.drawLine(w * 0.5f, h * 0.18f, w * 0.5f, h * 0.82f, paint)
+                canvas.drawLine(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, paint)
+            }
+            "back" -> {
+                canvas.drawLine(w * 0.82f, h * 0.5f, w * 0.2f, h * 0.5f, paint)
+                val p = Path()
+                p.moveTo(w * 0.48f, h * 0.22f)
+                p.lineTo(w * 0.2f, h * 0.5f)
+                p.lineTo(w * 0.48f, h * 0.78f)
+                canvas.drawPath(p, paint)
+            }
+            "folder" -> {
+                val p = Path()
+                p.moveTo(w * 0.12f, h * 0.26f)
+                p.lineTo(w * 0.38f, h * 0.26f)
+                p.lineTo(w * 0.48f, h * 0.36f)
+                p.lineTo(w * 0.88f, h * 0.36f)
+                p.lineTo(w * 0.88f, h * 0.76f)
+                p.lineTo(w * 0.12f, h * 0.76f)
+                p.close()
+                canvas.drawPath(p, paint)
+            }
+        }
     }
 }
