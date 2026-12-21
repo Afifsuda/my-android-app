@@ -81,6 +81,8 @@ class MainActivity : Activity() {
     private var creatingItemType: String = "file"
     private var renamingPath: String? = null
     private var renamingType: String = "file"
+    private var activeInlineInput: EditText? = null
+    private var isRenderingTree = false
     private lateinit var expThemeIconView: ImageView
     private lateinit var projectBadgeBtn: TextView
     private var activePath = "src/lib.rs"
@@ -1461,7 +1463,18 @@ class MainActivity : Activity() {
         return root
     }
 
+    private fun detachActiveInlineInput() {
+        activeInlineInput?.let { et ->
+            et.onFocusChangeListener = null
+            et.setOnEditorActionListener(null)
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            et.windowToken?.let { tok -> imm?.hideSoftInputFromWindow(tok, 0) }
+        }
+        activeInlineInput = null
+    }
+
     private fun startCreateItem(parentPath: String, type: String) {
+        detachActiveInlineInput()
         if (parentPath.isNotEmpty()) expandedFolders.add(parentPath)
         creatingItemParent = parentPath
         creatingItemType = type
@@ -1475,8 +1488,9 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(depth * 12 + 4), dp(2), dp(4), dp(2))
         }
+        val expectedType = creatingItemType
         val input = EditText(this).apply {
-            hint = if (creatingItemType == "folder") "nama-folder" else "NamaFile.kt"
+            hint = if (expectedType == "folder") "nama-folder" else "NamaFile.kt"
             textSize = 12f
             setTextColor(textPrimary())
             setHintTextColor(textMuted())
@@ -1486,31 +1500,41 @@ class MainActivity : Activity() {
             imeOptions = EditorInfo.IME_ACTION_DONE
             includeFontPadding = false
         }
+        activeInlineInput = input
+
         var committed = false
         fun commit() {
-            if (committed) return
+            if (committed || activeInlineInput !== input) return
             committed = true
+            input.onFocusChangeListener = null
+            input.setOnEditorActionListener(null)
             val rawName = input.text.toString().trim().trim('/')
-            val itemType = creatingItemType
             creatingItemParent = null
-            if (rawName.isEmpty()) {
-                renderFileTree()
-                return
-            }
-            val fullPath = if (parentPath.isEmpty()) rawName else "$parentPath/$rawName"
+            activeInlineInput = null
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.hideSoftInputFromWindow(input.windowToken, 0)
-            if (itemType == "folder") {
-                projectFolders.add(fullPath)
-                expandedFolders.add(fullPath)
-                renderFileTree()
-            } else {
-                val created = NativeCore.nativeCreateFile(fullPath)
-                if (created) {
-                    NativeCore.nativeWriteFile(fullPath, "")
-                    persistActiveFileToSavedProject(fullPath, "")
+            input.windowToken?.let { tok -> imm?.hideSoftInputFromWindow(tok, 0) }
+
+            fileTreeContainer.post {
+                if (rawName.isEmpty()) {
+                    renderFileTree()
+                    return@post
                 }
-                openFile(fullPath)
+                val fullPath = if (parentPath.isEmpty()) rawName else "$parentPath/$rawName"
+                if (expectedType == "folder") {
+                    projectFolders.add(fullPath)
+                    expandedFolders.add(fullPath)
+                    renderFileTree()
+                } else {
+                    val existingFiles = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+                    if (!existingFiles.contains(fullPath)) {
+                        val created = NativeCore.nativeCreateFile(fullPath)
+                        if (created) {
+                            NativeCore.nativeWriteFile(fullPath, "")
+                            persistActiveFileToSavedProject(fullPath, "")
+                        }
+                    }
+                    openFile(fullPath)
+                }
             }
         }
         input.setOnEditorActionListener { _, actionId, _ ->
@@ -1520,13 +1544,17 @@ class MainActivity : Activity() {
             } else false
         }
         input.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) commit()
+            if (!hasFocus && !isRenderingTree && activeInlineInput === input && input.isAttachedToWindow) {
+                commit()
+            }
         }
         row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.post {
-            input.requestFocus()
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            if (activeInlineInput === input && input.isAttachedToWindow) {
+                input.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            }
         }
         return row
     }
@@ -1635,8 +1663,12 @@ class MainActivity : Activity() {
     }
 
     private fun renderFileTree() {
-        fileTreeContainer.removeAllViews()
-        val tree = buildFileTreeModel()
+        if (isRenderingTree) return
+        isRenderingTree = true
+        try {
+            detachActiveInlineInput()
+            fileTreeContainer.removeAllViews()
+            val tree = buildFileTreeModel()
 
         fun renderNodeChildren(node: TreeNode, depth: Int) {
             val items = node.children.values.sortedWith(
@@ -1668,20 +1700,31 @@ class MainActivity : Activity() {
                             imeOptions = EditorInfo.IME_ACTION_DONE
                             includeFontPadding = false
                         }
+                        activeInlineInput = renameEt
                         var done = false
                         fun commitRename() {
-                            if (done) return
+                            if (done || activeInlineInput !== renameEt) return
                             done = true
+                            renameEt.onFocusChangeListener = null
+                            renameEt.setOnEditorActionListener(null)
+                            activeInlineInput = null
                             val v = renameEt.text.toString()
                             renamingPath = null
-                            applyRenameItem(item.path, v, true)
+                            fileTreeContainer.post { applyRenameItem(item.path, v, true) }
                         }
                         renameEt.setOnEditorActionListener { _, actionId, _ ->
                             if (actionId == EditorInfo.IME_ACTION_DONE) { commitRename(); true } else false
                         }
-                        renameEt.setOnFocusChangeListener { _, has -> if (!has) commitRename() }
+                        renameEt.setOnFocusChangeListener { _, has ->
+                            if (!has && !isRenderingTree && activeInlineInput === renameEt && renameEt.isAttachedToWindow) commitRename()
+                        }
                         left.addView(renameEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                        renameEt.post { renameEt.requestFocus(); renameEt.selectAll() }
+                        renameEt.post {
+                            if (activeInlineInput === renameEt && renameEt.isAttachedToWindow) {
+                                renameEt.requestFocus()
+                                renameEt.selectAll()
+                            }
+                        }
                     } else {
                         val chevron = ImageView(this).apply {
                             setImageResource(R.drawable.ex_chevron_right)
@@ -1756,20 +1799,31 @@ class MainActivity : Activity() {
                             imeOptions = EditorInfo.IME_ACTION_DONE
                             includeFontPadding = false
                         }
+                        activeInlineInput = renameEt
                         var done = false
                         fun commitRename() {
-                            if (done) return
+                            if (done || activeInlineInput !== renameEt) return
                             done = true
+                            renameEt.onFocusChangeListener = null
+                            renameEt.setOnEditorActionListener(null)
+                            activeInlineInput = null
                             val v = renameEt.text.toString()
                             renamingPath = null
-                            applyRenameItem(item.path, v, false)
+                            fileTreeContainer.post { applyRenameItem(item.path, v, false) }
                         }
                         renameEt.setOnEditorActionListener { _, actionId, _ ->
                             if (actionId == EditorInfo.IME_ACTION_DONE) { commitRename(); true } else false
                         }
-                        renameEt.setOnFocusChangeListener { _, has -> if (!has) commitRename() }
+                        renameEt.setOnFocusChangeListener { _, has ->
+                            if (!has && !isRenderingTree && activeInlineInput === renameEt && renameEt.isAttachedToWindow) commitRename()
+                        }
                         row.addView(renameEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                        renameEt.post { renameEt.requestFocus(); renameEt.selectAll() }
+                        renameEt.post {
+                            if (activeInlineInput === renameEt && renameEt.isAttachedToWindow) {
+                                renameEt.requestFocus()
+                                renameEt.selectAll()
+                            }
+                        }
                     } else {
                         val fileIcon = ImageView(this).apply {
                             setImageResource(R.drawable.ex_file)
@@ -1803,6 +1857,9 @@ class MainActivity : Activity() {
         }
 
         renderNodeChildren(tree, 0)
+        } finally {
+            isRenderingTree = false
+        }
     }
 
     private fun closeTab(path: String) {
