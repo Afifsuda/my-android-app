@@ -14,6 +14,7 @@ object NativeCore {
     external fun nativeWriteFile(path: String, content: String): Boolean
     external fun nativeCreateFile(path: String): Boolean
     external fun nativeDeleteFile(path: String): Boolean
+    external fun nativeClearFiles(): Boolean
     external fun nativeUndo(path: String): String
     external fun nativeRedo(path: String): String
     external fun nativeCanUndo(path: String): Boolean
