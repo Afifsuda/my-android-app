@@ -811,28 +811,42 @@ class MainActivity : Activity() {
     }
 
     private fun starterFilesForTemplate(tplId: String, appName: String, pkg: String): Map<String, String> {
-        return when (tplId) {
-            "flutter" -> mapOf(
-                "lib/main.dart" to "import 'package:flutter/material.dart';\n\nvoid main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: Text('$appName')))));\n",
-                "pubspec.yaml" to "name: ${appName.lowercase().replace(Regex("[^a-z0-9_]"), "_")}\nversion: 1.0.0+1\n"
-            )
-            "web", "webviewide" -> mapOf(
-                "index.html" to "<!DOCTYPE html>\n<html><head><title>$appName</title></head><body><h1>$appName</h1></body></html>\n",
-                "styles.css" to "body { font-family: system-ui; margin: 24px; }\n",
-                "app.js" to "console.log('$appName ready');\n"
-            )
-            "rust", "kotlinrustide" -> mapOf(
-                "src/lib.rs" to "pub fn app_name() -> &'static str {\n    \"$appName\"\n}\n",
-                "Cargo.toml" to "[package]\nname = \"cloudide_core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
-            )
-            else -> {
-                val pkgPath = pkg.replace('.', '/')
-                mapOf(
-                    "app/src/main/kotlin/$pkgPath/MainActivity.kt" to "package $pkg\n\nimport android.app.Activity\nimport android.os.Bundle\n\nclass MainActivity : Activity() {\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n    }\n}\n",
-                    "app/src/main/AndroidManifest.xml" to "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"$appName\" />\n</manifest>\n"
-                )
-            }
+        val assetKey = when (tplId) {
+            "flutter" -> "flutter"
+            "rust" -> "rust"
+            "web" -> "web"
+            else -> "kotlin"
         }
+        val (defaultApp, defaultPkg) = when (assetKey) {
+            "flutter" -> "MyFlutterApp" to "com.example.my_flutter_app"
+            "rust" -> "MyRustApp" to "com.example.rustapp"
+            "web" -> "MyWebApp" to "com.example.webapp"
+            else -> "MyAndroidApp" to "com.example.app"
+        }
+        val defaultPkgPath = defaultPkg.replace('.', '/')
+        val newPkgPath = pkg.replace('.', '/')
+        val result = linkedMapOf<String, String>()
+        try {
+            val rawJson = assets.open("templates/$assetKey.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val obj = JSONObject(rawJson)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val origPath = keys.next()
+                val origContent = obj.optString(origPath, "")
+                val mappedPath = origPath.replace(defaultPkgPath, newPkgPath)
+                var mappedContent = origContent
+                    .replace(defaultPkg, pkg)
+                    .replace(defaultApp, appName)
+                if (assetKey == "flutter") {
+                    val dartName = appName.lowercase().replace(Regex("[^a-z0-9_]"), "_").ifBlank { "my_flutter_app" }
+                    mappedContent = mappedContent.replace("name: my_flutter_app", "name: $dartName")
+                }
+                result[mappedPath] = mappedContent
+            }
+        } catch (_: Exception) {
+            result["README.md"] = "# $appName\nTemplate asset templates/$assetKey.json gagal dimuat.\n"
+        }
+        return result
     }
 
     private fun loadProjectIntoRust(filesObj: JSONObject?, fallbackTplId: String, appName: String, pkg: String): String {
