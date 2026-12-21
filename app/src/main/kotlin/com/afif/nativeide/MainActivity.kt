@@ -23,7 +23,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -31,7 +30,6 @@ import android.widget.ImageView
 import android.graphics.PorterDuff
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
@@ -66,20 +64,14 @@ class MainActivity : Activity() {
         TemplateDef("kotlinrustide", "Build Native IDE APK (Kotlin + Rust)", "NativeIDE", "nativeide", "CloudIDE Native", "com.afif.nativeide", "projects/nativeide", "#4F46E5")
     )
 
-    private val sdkOptions = listOf(
-        "24" to "Android 7.0 (API 24)",
-        "26" to "Android 8.0 (API 26)",
-        "28" to "Android 9.0 (API 28)",
-        "29" to "Android 10 (API 29)",
-        "30" to "Android 11 (API 30) — Default",
-        "31" to "Android 12 (API 31)",
-        "33" to "Android 13 (API 33)",
-        "34" to "Android 14 (API 34)"
-    )
-
     private var isDark = false
     private var pendingTemplate: TemplateDef = templates[0]
+    private var activeProjectId = ""
+    private var activeTemplateId = "kotlinrustide"
+    private var activeBadge = "NativeIDE"
     private var activeProjectName = "MyNativeProject"
+    private val dirtyPaths = mutableSetOf<String>()
+    private lateinit var projectBadgeBtn: TextView
     private var activePath = "src/lib.rs"
     private var openTabs = mutableListOf("src/lib.rs")
     private var isExplorerOpen = false
@@ -104,7 +96,6 @@ class MainActivity : Activity() {
     private lateinit var cfgPkgInput: EditText
     private lateinit var cfgLocInput: EditText
     private lateinit var cfgBranchInput: EditText
-    private lateinit var cfgMinSdkSpinner: Spinner
     private lateinit var cfgErrorText: TextView
 
     private lateinit var editorScreen: FrameLayout
@@ -438,7 +429,7 @@ class MainActivity : Activity() {
         }
 
         stepTemplatesView.addView(
-            buildStepHeader("Pilih Template", "Lanjut isi nama aplikasi, paket & minimum SDK") {
+            buildStepHeader("Pilih Template", "Lanjut isi nama aplikasi & paket") {
                 showStartMenuStep("home")
             }
         )
@@ -634,32 +625,6 @@ class MainActivity : Activity() {
         locBranchRow.addView(branchWrap, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         stepConfigView.addView(locBranchRow, lpMatchWrap(0, 0, 0, 8))
 
-        // Minimum SDK Spinner
-        stepConfigView.addView(TextView(this).apply {
-            text = "Minimum SDK"
-            textSize = 11f
-            setTextColor(textSub())
-            setPadding(0, 0, 0, dp(4))
-        })
-        cfgMinSdkSpinner = Spinner(this).apply {
-            background = roundedBox(bgSubtle(), borderColor(), 8, 1)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            adapter = object : ArrayAdapter<String>(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                sdkOptions.map { it.second }
-            ) {
-                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                    val v = super.getView(position, convertView, parent) as TextView
-                    v.setTextColor(textPrimary())
-                    v.textSize = 12f
-                    return v
-                }
-            }
-            setSelection(4) // Android 11 (API 30) — Default
-        }
-        stepConfigView.addView(cfgMinSdkSpinner, lpMatchWrap(0, 0, 0, 8))
-
         // Inline Error
         cfgErrorText = TextView(this).apply {
             textSize = 11f
@@ -765,9 +730,69 @@ class MainActivity : Activity() {
         cfgPkgInput.setText(tpl.defaultPkg)
         cfgLocInput.setText(tpl.defaultLoc)
         cfgBranchInput.setText(tpl.branch)
-        cfgMinSdkSpinner.setSelection(4) // API 30 Default
         cfgErrorText.visibility = View.GONE
         showStartMenuStep("config")
+    }
+
+    private fun starterFilesForTemplate(tplId: String, appName: String, pkg: String): Map<String, String> {
+        return when (tplId) {
+            "flutter" -> mapOf(
+                "lib/main.dart" to "import 'package:flutter/material.dart';\n\nvoid main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: Text('$appName')))));\n",
+                "pubspec.yaml" to "name: ${appName.lowercase().replace(Regex("[^a-z0-9_]"), "_")}\nversion: 1.0.0+1\n"
+            )
+            "web", "webviewide" -> mapOf(
+                "index.html" to "<!DOCTYPE html>\n<html><head><title>$appName</title></head><body><h1>$appName</h1></body></html>\n",
+                "styles.css" to "body { font-family: system-ui; margin: 24px; }\n",
+                "app.js" to "console.log('$appName ready');\n"
+            )
+            "rust", "kotlinrustide" -> mapOf(
+                "src/lib.rs" to "pub fn app_name() -> &'static str {\n    \"$appName\"\n}\n",
+                "Cargo.toml" to "[package]\nname = \"cloudide_core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+            )
+            else -> {
+                val pkgPath = pkg.replace('.', '/')
+                mapOf(
+                    "app/src/main/kotlin/$pkgPath/MainActivity.kt" to "package $pkg\n\nimport android.app.Activity\nimport android.os.Bundle\n\nclass MainActivity : Activity() {\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n    }\n}\n",
+                    "app/src/main/AndroidManifest.xml" to "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"$appName\" />\n</manifest>\n"
+                )
+            }
+        }
+    }
+
+    private fun loadProjectIntoRust(filesObj: JSONObject?, fallbackTplId: String, appName: String, pkg: String): String {
+        NativeCore.nativeClearFiles()
+        var firstPath = ""
+        if (filesObj != null && filesObj.length() > 0) {
+            val keys = filesObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                NativeCore.nativeWriteFile(k, filesObj.optString(k, ""))
+                if (firstPath.isEmpty()) firstPath = k
+            }
+        } else {
+            val defaults = starterFilesForTemplate(fallbackTplId, appName, pkg)
+            for ((p, c) in defaults) {
+                NativeCore.nativeWriteFile(p, c)
+                if (firstPath.isEmpty()) firstPath = p
+            }
+        }
+        return firstPath.ifEmpty { "src/lib.rs" }
+    }
+
+    private fun persistActiveFileToSavedProject(path: String, content: String) {
+        if (activeProjectId.isEmpty()) return
+        val arr = loadProjects()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optString("id") == activeProjectId) {
+                val filesObj = obj.optJSONObject("files") ?: JSONObject()
+                filesObj.put(path, content)
+                obj.put("files", filesObj)
+                obj.put("updatedAt", System.currentTimeMillis())
+                saveProjects(arr)
+                return
+            }
+        }
     }
 
     private fun applyNewProjectConfig() {
@@ -775,7 +800,7 @@ class MainActivity : Activity() {
         val pkg = cfgPkgInput.text.toString().trim()
         val loc = cfgLocInput.text.toString().trim().ifEmpty { pendingTemplate.defaultLoc }
         val branch = cfgBranchInput.text.toString().trim().ifEmpty { pendingTemplate.branch }
-        val minSdk = sdkOptions.getOrNull(cfgMinSdkSpinner.selectedItemPosition)?.first ?: "30"
+        val minSdk = "30"
 
         if (appName.isEmpty()) {
             cfgErrorText.text = "Nama aplikasi tidak boleh kosong."
@@ -791,8 +816,13 @@ class MainActivity : Activity() {
             return
         }
 
+        val projId = "proj_${System.currentTimeMillis()}"
+        val starter = starterFilesForTemplate(pendingTemplate.id, appName, pkg)
+        val filesJson = JSONObject()
+        starter.forEach { (p, c) -> filesJson.put(p, c) }
+
         val entry = JSONObject()
-            .put("id", "proj_${System.currentTimeMillis()}")
+            .put("id", projId)
             .put("type", pendingTemplate.id)
             .put("badge", pendingTemplate.badge)
             .put("accentHex", pendingTemplate.accentHex)
@@ -802,12 +832,13 @@ class MainActivity : Activity() {
             .put("branch", branch)
             .put("minSdk", minSdk)
             .put("updatedAt", System.currentTimeMillis())
+            .put("files", filesJson)
 
         val arr = loadProjects()
         arr.put(entry)
         saveProjects(arr)
 
-        enterEditorForProject(appName)
+        enterEditorForProject(entry)
     }
 
     private fun renderSavedProjectsList() {
@@ -846,7 +877,7 @@ class MainActivity : Activity() {
             val info = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), 0, dp(6), 0)
-                setOnClickListener { enterEditorForProject(appName) }
+                setOnClickListener { enterEditorForProject(obj) }
             }
             info.addView(TextView(this).apply {
                 text = appName
@@ -906,12 +937,30 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun enterEditorForProject(appName: String) {
-        activeProjectName = appName
-        projectLabel.text = appName.uppercase()
+    private fun enterEditorForProject(entry: JSONObject) {
+        activeProjectId = entry.optString("id", "")
+        activeTemplateId = entry.optString("type", "kotlinrustide")
+        activeBadge = entry.optString("badge", "NativeIDE")
+        activeProjectName = entry.optString("appName", "MyNativeProject")
+        val pkg = entry.optString("packageName", "com.example.app")
+        val firstPath = loadProjectIntoRust(entry.optJSONObject("files"), activeTemplateId, activeProjectName, pkg)
+
+        dirtyPaths.clear()
+        openTabs.clear()
+        openTabs.add(firstPath)
+        activePath = firstPath
+
+        projectLabel.text = activeProjectName.uppercase()
+        projectBadgeBtn.text = activeBadge
+        isExplorerOpen = false
+        explorerDrawer.visibility = View.GONE
+        menuButton.text = "="
+        menuButton.background = roundedBox(bgCard(), borderColor(), 999, 1)
+        menuButton.setTextColor(textBody())
+
         startScreen.visibility = View.GONE
         editorScreen.visibility = View.VISIBLE
-        openFile(activePath)
+        openFile(firstPath)
         renderFileTree()
         renderTabs()
     }
@@ -921,6 +970,8 @@ class MainActivity : Activity() {
     private fun buildEditorScreen() {
         editorScreen = FrameLayout(this).apply {
             setBackgroundColor(bgBase())
+            clipChildren = false
+            clipToPadding = false
             visibility = View.GONE
         }
 
@@ -971,6 +1022,7 @@ class MainActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     if (suppressWatcher) return
+                    if (dirtyPaths.add(activePath)) renderTabs()
                     updateLineNumbers()
                 }
             })
@@ -997,7 +1049,9 @@ class MainActivity : Activity() {
         val topHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(12), 0)
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(12), dp(12), dp(12), dp(8))
         }
         menuButton = TextView(this).apply {
             text = "="
@@ -1055,7 +1109,22 @@ class MainActivity : Activity() {
             setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener { createNewRustFile() }
         }
-        explorerHead.addView(projectLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        projectBadgeBtn = TextView(this).apply {
+            text = activeBadge
+            textSize = 9.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(accentBlueText())
+            background = roundedBox(accentBlueSoft(), accentBlueBorder(), 999, 1)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setOnClickListener { showStartMenuStep("home") }
+        }
+        val headLeft = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(projectLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+            addView(projectBadgeBtn)
+        }
+        explorerHead.addView(headLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         explorerHead.addView(addFileBtn)
 
         val expDivider = View(this).apply { setBackgroundColor(borderColor()) }
@@ -1174,8 +1243,16 @@ class MainActivity : Activity() {
     private fun toggleExplorer() {
         isExplorerOpen = !isExplorerOpen
         explorerDrawer.visibility = if (isExplorerOpen) View.VISIBLE else View.GONE
-        menuButton.text = if (isExplorerOpen) "×" else "="
-        if (isExplorerOpen) renderFileTree()
+        if (isExplorerOpen) {
+            menuButton.text = "×"
+            menuButton.background = roundedBox(bgSoftHover(), borderColor(), 999, 1)
+            menuButton.setTextColor(accentBlueText())
+            renderFileTree()
+        } else {
+            menuButton.text = "="
+            menuButton.background = roundedBox(bgCard(), borderColor(), 999, 1)
+            menuButton.setTextColor(textBody())
+        }
     }
 
     private fun toggleSearch(show: Boolean) {
@@ -1213,29 +1290,69 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun closeTab(path: String) {
+        if (openTabs.size <= 1) return
+        val idx = openTabs.indexOf(path)
+        if (idx == -1) return
+        openTabs.removeAt(idx)
+        dirtyPaths.remove(path)
+        if (activePath == path) {
+            val next = openTabs[(idx - 1).coerceAtLeast(0)]
+            openFile(next)
+        } else {
+            renderTabs()
+        }
+    }
+
     private fun renderTabs() {
         tabBarContainer.removeAllViews()
         for (path in openTabs) {
             val active = path == activePath
-            val shortName = path.substringAfterLast('/')
-            val chip = TextView(this).apply {
-                text = shortName
-                textSize = 12f
-                setTextColor(if (active) accentBlueText() else textMuted())
-                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            val isDirty = dirtyPaths.contains(path)
+            val shortName = path.substringAfterLast('/') + if (isDirty) " *" else ""
+
+            val tabPill = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 background = roundedBox(
                     if (active) accentBlueSoft() else Color.TRANSPARENT,
-                    if (active) borderColor() else Color.TRANSPARENT,
+                    if (active) accentBlueBorder() else Color.TRANSPARENT,
                     999,
                     if (active) 1 else 0
                 )
-                setPadding(dp(12), dp(5), dp(12), dp(5))
+                setPadding(dp(11), dp(4), if (openTabs.size > 1) dp(6) else dp(11), dp(4))
+            }
+
+            val label = TextView(this).apply {
+                text = shortName
+                textSize = 12f
+                setTextColor(if (active) accentBlueText() else textSub())
+                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
                 setOnClickListener {
-                    saveCurrentFile(silent = true)
-                    openFile(path)
+                    if (path != activePath) {
+                        saveCurrentFile(silent = true)
+                        openFile(path)
+                    }
                 }
             }
-            tabBarContainer.addView(chip)
+            tabPill.addView(label)
+
+            if (openTabs.size > 1) {
+                val closeBtn = TextView(this).apply {
+                    text = "×"
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(if (active) accentBlueText() else textMuted())
+                    setPadding(dp(6), 0, dp(2), 0)
+                    setOnClickListener { closeTab(path) }
+                }
+                tabPill.addView(closeBtn)
+            }
+
+            tabBarContainer.addView(tabPill, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(4) })
         }
     }
 
@@ -1251,7 +1368,11 @@ class MainActivity : Activity() {
     }
 
     private fun saveCurrentFile(silent: Boolean = false) {
-        NativeCore.nativeWriteFile(activePath, codeEditor.text.toString())
+        val text = codeEditor.text.toString()
+        NativeCore.nativeWriteFile(activePath, text)
+        persistActiveFileToSavedProject(activePath, text)
+        dirtyPaths.remove(activePath)
+        renderTabs()
         if (!silent) Toast.makeText(this, "Tersimpan di Rust Core", Toast.LENGTH_SHORT).show()
     }
 
