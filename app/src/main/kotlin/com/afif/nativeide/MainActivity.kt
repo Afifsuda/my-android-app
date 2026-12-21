@@ -1,6 +1,8 @@
 package com.afif.nativeide
 
 import android.app.Activity
+import android.text.style.ForegroundColorSpan
+import android.text.Spannable
 import java.net.URLEncoder
 import java.net.URL
 import java.net.HttpURLConnection
@@ -62,6 +64,8 @@ class MainActivity : Activity() {
     private val PREFS_NAME = "ide_native_prefs"
     private val KEY_DARK = "dark"
     private val KEY_GH_CONFIG = "ide_github_config_v1"
+    private val KEY_GH_SYNC_CACHE = "ide_github_sync_cache_v1"
+    private val REQ_PICK_FOLDER = 1042
     private val KEY_PROJECTS = "ide_projects_v1"
 
     private val templates = listOf(
@@ -93,6 +97,10 @@ class MainActivity : Activity() {
     private lateinit var buildLogText: TextView
     private lateinit var buildReleasesBtn: TextView
     private lateinit var buildCopyErrorBtn: TextView
+    private lateinit var buildDownloadApkBtn: TextView
+    private var lastReleaseApkUrl = ""
+    private var pollRunnable: Runnable? = null
+    private var highlightRunnable: Runnable? = null
     private val dirtyPaths = mutableSetOf<String>()
     private val projectFolders = mutableSetOf<String>()
     private val expandedFolders = mutableSetOf<String>()
@@ -197,6 +205,18 @@ class MainActivity : Activity() {
 
         // Selalu mulai di Start Menu step 0 (Home)
         showStartMenuStep("home")
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val docPath = uri.lastPathSegment ?: uri.toString()
+            val clean = docPath.replace("primary:", "/storage/emulated/0/")
+            cfgLocInput.setText(clean)
+            Toast.makeText(this, "Folder dipilih: $clean", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ==================== PERSISTENCE (SharedPreferences JSON) ====================
@@ -632,7 +652,12 @@ class MainActivity : Activity() {
             background = roundedBox(bgSoftHover(), borderColor(), 8, 1)
             setPadding(dp(10), dp(7), dp(10), dp(7))
             setOnClickListener {
-                Toast.makeText(this@MainActivity, "Lokasi disimpan ke ${cfgLocInput.text}", Toast.LENGTH_SHORT).show()
+                try {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    startActivityForResult(intent, REQ_PICK_FOLDER)
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "Pemilih folder tidak tersedia", Toast.LENGTH_SHORT).show()
+                }
             }
         }
         locInputRow.addView(cfgLocInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
@@ -1080,6 +1105,7 @@ class MainActivity : Activity() {
                     if (suppressWatcher) return
                     if (dirtyPaths.add(activePath)) renderTabs()
                     updateLineNumbers()
+                    scheduleSyntaxHighlight()
                 }
             })
         }
@@ -1104,6 +1130,7 @@ class MainActivity : Activity() {
         // Floating Header: circular '=' button + Pill Tab Bar
         val topHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            elevation = dp(10).toFloat()
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
@@ -1142,7 +1169,7 @@ class MainActivity : Activity() {
         explorerDrawer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(bgCard(), borderColor(), 16, 1)
-            elevation = dp(10).toFloat()
+            elevation = dp(6).toFloat()
             visibility = View.GONE
         }
         val explorerHead = LinearLayout(this).apply {
@@ -1963,6 +1990,7 @@ class MainActivity : Activity() {
         renderTabs()
         renderFileTree()
         updateHistoryIcons()
+        scheduleSyntaxHighlight()
     }
 
     private fun saveCurrentFile(silent: Boolean = false) {
@@ -2155,10 +2183,33 @@ class MainActivity : Activity() {
             textSize = 16f
             gravity = Gravity.CENTER
             setTextColor(textMuted())
-            setOnClickListener { buildPanel.visibility = View.GONE }
+            setOnClickListener {
+                pollRunnable?.let { uiHandler.removeCallbacks(it) }
+                pollRunnable = null
+                buildPanel.visibility = View.GONE
+            }
         }
         bpHead.addView(buildStatusDot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
         bpHead.addView(buildTitleText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        buildDownloadApkBtn = TextView(this).apply {
+            text = "Download APK"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBox(Color.parseColor("#059669"), Color.TRANSPARENT, 999, 0)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            visibility = View.GONE
+            setOnClickListener {
+                if (lastReleaseApkUrl.isNotEmpty()) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(lastReleaseApkUrl)))
+                    } catch (_: Exception) {
+                        Toast.makeText(this@MainActivity, lastReleaseApkUrl, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        bpHead.addView(buildDownloadApkBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
         bpHead.addView(buildReleasesBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
         bpHead.addView(buildCopyErrorBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
         bpHead.addView(bpClose, LinearLayout.LayoutParams(dp(24), dp(24)))
@@ -2186,7 +2237,8 @@ class MainActivity : Activity() {
 
         // GitHub Settings Modal (#github-modal)
         ghModalOverlay = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#4D0F172A"))
+            setBackgroundColor(Color.parseColor("#660F172A"))
+            elevation = dp(20).toFloat()
             visibility = View.GONE
             isClickable = true
             isFocusable = true
@@ -2196,7 +2248,7 @@ class MainActivity : Activity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(bgCard(), borderColor(), 16, 1)
-            elevation = dp(16).toFloat()
+            elevation = dp(24).toFloat()
             setPadding(dp(16), dp(16), dp(16), dp(16))
             isClickable = true
             setOnClickListener { /* consume tap inside card */ }
@@ -2423,6 +2475,8 @@ class MainActivity : Activity() {
         ghBranchInput.setText(cfg.branch)
         ghTokenInput.setText(cfg.token)
         ghModalOverlay.visibility = View.VISIBLE
+        ghModalOverlay.bringToFront()
+        ghModalOverlay.requestLayout()
     }
 
     private fun setBuildStatus(state: String, title: String) {
@@ -2582,6 +2636,145 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun simpleHash(str: String): String {
+        var h = 5381L
+        for (ch in str) {
+            h = ((h shl 5) + h) xor ch.code.toLong()
+        }
+        return "${(h and 0xFFFFFFFFL).toString(36)}:${str.length}"
+    }
+
+    private fun loadSyncCache(): JSONObject {
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_GH_SYNC_CACHE, "{}") ?: "{}"
+        return try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+    }
+
+    private fun saveSyncCache(obj: JSONObject) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_GH_SYNC_CACHE, obj.toString()).apply()
+    }
+
+    private fun ensureBranchExists(cfg: GhConfig) {
+        val brEnc = URLEncoder.encode(cfg.branch, "UTF-8")
+        try {
+            ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/$brEnc")
+            return
+        } catch (e: Exception) {
+            if (!(e.message ?: "").contains("404")) throw e
+        }
+        uiHandler.post { appendBuildLog("Branch \"${cfg.branch}\" belum ada, membuat dari main...") }
+        val baseRef = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/main"))
+        val baseSha = baseRef.optJSONObject("object")?.optString("sha") ?: throw RuntimeException("Gagal membaca SHA main")
+        val body = JSONObject().apply {
+            put("ref", "refs/heads/${cfg.branch}")
+            put("sha", baseSha)
+        }
+        ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/refs", "POST", body.toString())
+        uiHandler.post { appendBuildLog("✓ Branch \"${cfg.branch}\" berhasil dibuat dari main") }
+    }
+
+    private fun pollLatestWorkflowRun(cfg: GhConfig, previousRunId: Long) {
+        pollRunnable?.let { uiHandler.removeCallbacks(it) }
+        var attempts = 0
+        val tick = object : Runnable {
+            override fun run() {
+                attempts++
+                Thread {
+                    try {
+                        val brEnc = URLEncoder.encode(cfg.branch, "UTF-8")
+                        val raw = ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/runs?branch=$brEnc&per_page=1&_t=${System.currentTimeMillis()}")
+                        val run = JSONObject(raw).optJSONArray("workflow_runs")?.optJSONObject(0)
+                        val runId = run?.optLong("id", -1L) ?: -1L
+                        if (run == null || (previousRunId > 0L && runId == previousRunId)) {
+                            uiHandler.post {
+                                setBuildStatus("running", "Menunggu run baru mulai...")
+                                if (attempts < 40) uiHandler.postDelayed(this, 3500L)
+                            }
+                            return@Thread
+                        }
+                        val runNum = run.optInt("run_number", 0)
+                        val status = run.optString("status")
+                        val conclusion = run.optString("conclusion")
+                        val htmlUrl = run.optString("html_url")
+
+                        val jobsRaw = ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/runs/$runId/jobs")
+                        val job = JSONObject(jobsRaw).optJSONArray("jobs")?.optJSONObject(0)
+                        val steps = job?.optJSONArray("steps")
+                        val logSb = StringBuilder("Run #$runNum — ${cfg.owner}/${cfg.repo} (${cfg.branch})")
+                        if (steps != null) {
+                            for (i in 0 until steps.length()) {
+                                val s = steps.optJSONObject(i) ?: continue
+                                val sc = s.optString("conclusion")
+                                val ss = s.optString("status")
+                                val icon = when {
+                                    sc == "success" -> "✓"
+                                    sc == "failure" -> "✗"
+                                    ss == "in_progress" -> "…"
+                                    else -> "·"
+                                }
+                                logSb.append("\n$icon ${s.optString("name")} (${if (sc.isNotEmpty()) sc else ss})")
+                            }
+                        }
+                        val renderedLog = logSb.toString()
+
+                        if (status == "completed") {
+                            if (conclusion == "success") {
+                                var apkUrl = ""
+                                try {
+                                    val rel = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/releases/latest?_t=${System.currentTimeMillis()}"))
+                                    val assets = rel.optJSONArray("assets")
+                                    if (assets != null) {
+                                        for (k in 0 until assets.length()) {
+                                            val a = assets.optJSONObject(k) ?: continue
+                                            if (a.optString("name").lowercase().endsWith(".apk")) {
+                                                apkUrl = a.optString("browser_download_url")
+                                                break
+                                            }
+                                        }
+                                    }
+                                } catch (_: Exception) {}
+                                uiHandler.post {
+                                    setBuildStatus("success", "Build APK Selesai!")
+                                    buildLogText.text = renderedLog + "\n\n🎉 Build sukses!" + if (apkUrl.isNotEmpty()) " Klik \"Download APK\" di atas." else " Klik \"Releases\" untuk unduh APK."
+                                    if (apkUrl.isNotEmpty()) {
+                                        lastReleaseApkUrl = apkUrl
+                                        buildDownloadApkBtn.visibility = View.VISIBLE
+                                    }
+                                }
+                            } else {
+                                uiHandler.post {
+                                    setBuildStatus("error", "Build Gagal ($conclusion)")
+                                    buildLogText.text = renderedLog
+                                    lastBuildErrorText = "GitHub Actions ${cfg.owner}/${cfg.repo} Run #$runNum gagal ($conclusion):\n$renderedLog\nLink: $htmlUrl"
+                                    buildCopyErrorBtn.visibility = View.VISIBLE
+                                }
+                            }
+                            return@Thread
+                        }
+
+                        uiHandler.post {
+                            setBuildStatus("running", "Build berjalan ($status)...")
+                            buildLogText.text = renderedLog
+                            if (attempts < 90) uiHandler.postDelayed(this, 4000L)
+                        }
+                    } catch (e: Exception) {
+                        val msg = e.message ?: "Polling gagal"
+                        uiHandler.post {
+                            if (attempts < 90) {
+                                uiHandler.postDelayed(this, 5000L)
+                            } else {
+                                setBuildStatus("error", "Polling Gagal")
+                                appendBuildLog("✗ $msg")
+                            }
+                        }
+                    }
+                }.start()
+            }
+        }
+        pollRunnable = tick
+        uiHandler.postDelayed(tick, 2000L)
+    }
+
     private fun runGithubBuild() {
         val cfg = loadGhConfig()
         if (cfg.token.isEmpty()) {
@@ -2589,8 +2782,12 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Isi PAT GitHub untuk Build APK", Toast.LENGTH_SHORT).show()
             return
         }
+        pollRunnable?.let { uiHandler.removeCallbacks(it) }
         saveCurrentFile(silent = true)
+        lastReleaseApkUrl = ""
         buildPanel.visibility = View.VISIBLE
+        buildPanel.bringToFront()
+        buildDownloadApkBtn.visibility = View.GONE
         buildReleasesBtn.visibility = View.VISIBLE
         buildCopyErrorBtn.visibility = View.GONE
         buildLogText.text = "Menyinkronkan file ke ${cfg.owner}/${cfg.repo} (${cfg.branch})..."
@@ -2598,16 +2795,35 @@ class MainActivity : Activity() {
 
         Thread {
             try {
+                ensureBranchExists(cfg)
                 val brEnc = URLEncoder.encode(cfg.branch, "UTF-8")
+                val prevRunId = try {
+                    val prevRaw = ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/runs?branch=$brEnc&per_page=1&_t=${System.currentTimeMillis()}")
+                    JSONObject(prevRaw).optJSONArray("workflow_runs")?.optJSONObject(0)?.optLong("id", -1L) ?: -1L
+                } catch (_: Exception) { -1L }
+
+                val allCache = loadSyncCache()
+                val repoKey = "${cfg.owner}/${cfg.repo}@${cfg.branch}"
+                val repoCache = allCache.optJSONObject(repoKey) ?: JSONObject()
+
                 val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
                 var pushed = 0
+                var skipped = 0
                 for (fp in files) {
                     val content = NativeCore.nativeReadFile(fp)
-                    var sha: String? = null
-                    try {
-                        val existing = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$fp?ref=$brEnc"))
-                        sha = existing.optString("sha").ifBlank { null }
-                    } catch (_: Exception) {}
+                    val hash = simpleHash(content)
+                    val cachedObj = repoCache.optJSONObject(fp)
+                    if (cachedObj != null && cachedObj.optString("hash") == hash) {
+                        skipped++
+                        continue
+                    }
+                    var sha: String? = cachedObj?.optString("sha")?.ifBlank { null }
+                    if (sha == null) {
+                        try {
+                            val existing = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$fp?ref=$brEnc"))
+                            sha = existing.optString("sha").ifBlank { null }
+                        } catch (_: Exception) {}
+                    }
                     val b64 = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
                     val payload = JSONObject().apply {
                         put("message", "chore: sync $fp from NativeIDE")
@@ -2615,15 +2831,28 @@ class MainActivity : Activity() {
                         put("branch", cfg.branch)
                         if (sha != null) put("sha", sha)
                     }
-                    ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$fp", "PUT", payload.toString())
+                    val resp = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$fp", "PUT", payload.toString()))
+                    val newSha = resp.optJSONObject("content")?.optString("sha") ?: ""
+                    repoCache.put(fp, JSONObject().apply {
+                        put("hash", hash)
+                        put("sha", newSha)
+                    })
                     pushed++
                     val doneCount = pushed
-                    uiHandler.post { appendBuildLog("✓ Push ($doneCount/${files.size}): $fp") }
+                    uiHandler.post { appendBuildLog("✓ Push ($doneCount): $fp") }
                 }
+                allCache.put(repoKey, repoCache)
+                saveSyncCache(allCache)
+
                 uiHandler.post {
-                    setBuildStatus("success", "Sync Selesai — Workflow Berjalan!")
-                    appendBuildLog("✓ Semua file ($pushed) terkirim. Cek tab Releases untuk APK terbaru.")
+                    appendBuildLog("📦 Sync selesai: $pushed diubah, $skipped di-skip (cache)")
+                    if (pushed == 0) {
+                        setBuildStatus("running", "Tidak ada perubahan, cek run terakhir...")
+                    } else {
+                        setBuildStatus("running", "Menunggu workflow berjalan...")
+                    }
                 }
+                pollLatestWorkflowRun(cfg, if (pushed > 0) prevRunId else -1L)
             } catch (e: Exception) {
                 val err = e.message ?: "Gagal Build/Sync"
                 uiHandler.post {
@@ -2634,6 +2863,69 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    // ==================== NATIVE SYNTAX HIGHLIGHTING (GitHub Light / Dark Dimmed) ====================
+
+    private fun scheduleSyntaxHighlight() {
+        highlightRunnable?.let { uiHandler.removeCallbacks(it) }
+        val r = Runnable { applySyntaxHighlight() }
+        highlightRunnable = r
+        uiHandler.postDelayed(r, 180L)
+    }
+
+    private fun applySyntaxHighlight() {
+        if (!::codeEditor.isInitialized) return
+        val editable = codeEditor.text ?: return
+        if (editable.length > 30000) return
+
+        val oldSpans = editable.getSpans(0, editable.length, ForegroundColorSpan::class.java)
+        for (s in oldSpans) editable.removeSpan(s)
+
+        val src = editable.toString()
+        val kwColor = if (isDark) Color.parseColor("#F47067") else Color.parseColor("#CF222E")
+        val strColor = if (isDark) Color.parseColor("#96D0FF") else Color.parseColor("#0A3069")
+        val cmtColor = if (isDark) Color.parseColor("#768390") else Color.parseColor("#6E7781")
+        val numColor = if (isDark) Color.parseColor("#6CB6FF") else Color.parseColor("#0550AE")
+        val typeColor = if (isDark) Color.parseColor("#DCBDFB") else Color.parseColor("#8250DF")
+
+        fun colorRegex(pattern: String, color: Int, flags: Int = 0) {
+            try {
+                val m = java.util.regex.Pattern.compile(pattern, flags).matcher(src)
+                while (m.find()) {
+                    editable.setSpan(ForegroundColorSpan(color), m.start(), m.end(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            } catch (_: Exception) {}
+        }
+
+        val ext = activePath.substringAfterLast('.', "").lowercase()
+        when (ext) {
+            "kt", "java", "rs", "js", "ts", "dart", "c", "cpp", "cs" -> {
+                colorRegex("\\b(fun|val|var|class|object|interface|return|if|else|when|for|while|in|is|as|override|private|public|protected|import|package|fn|let|mut|pub|struct|impl|enum|match|use|mod|const|function|async|await|try|catch|finally|null|true|false|this|super|void|new|throw|break|continue)\\b", kwColor)
+                colorRegex("\\b[A-Z][A-Za-z0-9_]*\\b", typeColor)
+                colorRegex("\\b\\d+(\\.\\d+)?[fFLu]?\\b", numColor)
+                colorRegex("\"(\\\\.|[^\"\\\\])*\"", strColor)
+                colorRegex("//[^\\n]*", cmtColor)
+                colorRegex("/\\*[\\s\\S]*?\\*/", cmtColor)
+            }
+            "xml", "html" -> {
+                colorRegex("</?[A-Za-z0-9_:-]+|/?>", kwColor)
+                colorRegex("\\b[A-Za-z_:-]+(?==)", typeColor)
+                colorRegex("\"[^\"]*\"", strColor)
+                colorRegex("<!--[\\s\\S]*?-->", cmtColor)
+            }
+            "css", "scss" -> {
+                colorRegex("\\b[a-z-]+(?=\\s*:)", typeColor)
+                colorRegex("#[0-9a-fA-F]{3,8}\\b|\\b\\d+(\\.\\d+)?(px|dp|sp|rem|em|%)?\\b", numColor)
+                colorRegex("/\\*[\\s\\S]*?\\*/", cmtColor)
+            }
+            "yml", "yaml", "toml", "json", "properties", "gradle" -> {
+                colorRegex("^\\s*[A-Za-z0-9_.-]+(?=\\s*[:=])", typeColor, java.util.regex.Pattern.MULTILINE)
+                colorRegex("\"[^\"]*\"|'[^']*'", strColor)
+                colorRegex("\\b(true|false|null|\\d+)\\b", numColor)
+                colorRegex("#[^\\n]*", cmtColor)
+            }
+        }
     }
 
     private fun resetProjectToTemplateDefault() {
@@ -2673,6 +2965,10 @@ class MainActivity : Activity() {
         val wasExplorerOpen = isExplorerOpen
         val wasSearchOpen = isSearchOpen
         val savedSearchQuery = searchInput.text.toString()
+        val wasGhModalOpen = ::ghModalOverlay.isInitialized && ghModalOverlay.visibility == View.VISIBLE
+        val wasBuildPanelOpen = ::buildPanel.isInitialized && buildPanel.visibility == View.VISIBLE
+        val savedBuildLog = if (wasBuildPanelOpen) buildLogText.text.toString() else ""
+        val savedBuildTitle = if (wasBuildPanelOpen) buildTitleText.text.toString() else "" 
         val savedStep = currentStartStep
         val savedText = if (wasInEditor) codeEditor.text.toString() else ""
         val savedSelStart = if (wasInEditor) codeEditor.selectionStart.coerceAtLeast(0) else 0
@@ -2731,6 +3027,16 @@ class MainActivity : Activity() {
                 searchInput.setSelection(savedSearchQuery.length)
             }
             toggleSearch(wasSearchOpen)
+            scheduleSyntaxHighlight()
+            if (wasBuildPanelOpen) {
+                buildPanel.visibility = View.VISIBLE
+                buildTitleText.text = savedBuildTitle
+                buildLogText.text = savedBuildLog
+                buildReleasesBtn.visibility = View.VISIBLE
+            }
+            if (wasGhModalOpen) {
+                openGhModal()
+            }
         } else {
             showStartMenuStep(savedStep)
             if (savedStep == "config") {
