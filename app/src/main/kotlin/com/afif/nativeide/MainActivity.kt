@@ -27,6 +27,8 @@ import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.graphics.PorterDuff
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -207,20 +209,27 @@ class MainActivity : Activity() {
                     Color.parseColor("#E0E7FF")
                 )
             )
-            setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
-        // Scroll container agar aman di layar kecil / saat keyboard muncul
+        // Scroll container dengan clipChildren/clipToPadding false agar shadow card tidak terpotong
         val scroll = ScrollView(this).apply {
             isFillViewport = true
+            clipChildren = false
+            clipToPadding = false
         }
-        val centerWrap = FrameLayout(this)
+        val centerWrap = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(16), dp(24), dp(16), dp(24))
+        }
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(bgCard(), borderColor(), 16, 1)
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            elevation = dp(4).toFloat()
+            elevation = dp(6).toFloat()
+            clipChildren = false
+            clipToPadding = false
         }
 
         // Subtle theme toggle corner button inside Start Menu
@@ -262,7 +271,10 @@ class MainActivity : Activity() {
             dp(36),
             dp(36),
             Gravity.TOP or Gravity.END
-        ))
+        ).apply {
+            topMargin = dp(16)
+            rightMargin = dp(16)
+        })
 
         rootFrame.addView(startScreen, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -291,9 +303,10 @@ class MainActivity : Activity() {
             setPadding(0, dp(2), 0, dp(12))
         }
 
-        // Row of 2 buttons (Buat Projek | Buka Projek)
+        // Persis Tailwind grid-cols-1 sm:grid-cols-2 (vertikal di HP, 2 kolom di layar >= 640dp)
+        val isWide = resources.configuration.screenWidthDp >= 640
         val btnGrid = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (isWide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
 
         // Card: Buat Projek
@@ -353,7 +366,7 @@ class MainActivity : Activity() {
             setTextColor(textPrimary())
         })
         openTexts.addView(TextView(this).apply {
-            text = "Lanjutkan tersimpan"
+            text = "Lanjutkan projek tersimpan"
             textSize = 10f
             setTextColor(textSub())
         })
@@ -369,12 +382,25 @@ class MainActivity : Activity() {
         openBtn.addView(openTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         openBtn.addView(homeProjectCount)
 
-        btnGrid.addView(newBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(4)
-        })
-        btnGrid.addView(openBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = dp(4)
-        })
+        if (isWide) {
+            btnGrid.addView(newBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            })
+            btnGrid.addView(openBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+            })
+        } else {
+            btnGrid.addView(newBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            })
+            btnGrid.addView(openBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
 
         stepHomeView.addView(headerTitle)
         stepHomeView.addView(headerSub)
@@ -392,7 +418,7 @@ class MainActivity : Activity() {
             showStartMenuStep("home")
         })
 
-        val listScroll = ScrollView(this)
+        val listScroll = MaxHeightScrollView(this, dp(224))
         openProjectList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, 0)
@@ -400,7 +426,7 @@ class MainActivity : Activity() {
         listScroll.addView(openProjectList)
         stepOpenView.addView(listScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(220)
+            ViewGroup.LayoutParams.WRAP_CONTENT
         ))
     }
 
@@ -441,6 +467,23 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun buildTemplateIconView(templateId: String, sizeDp: Int): ImageView {
+        val resId = when (templateId) {
+            "flutter" -> R.drawable.ic_flutter
+            "rust", "kotlinrustide" -> R.drawable.ic_rust
+            "web", "webviewide" -> R.drawable.ic_html5
+            else -> R.drawable.ic_kotlin
+        }
+        return ImageView(this).apply {
+            setImageResource(resId)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            if ((templateId == "rust" || templateId == "kotlinrustide") && isDark) {
+                setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
+    }
+
     private fun buildTemplateTile(tpl: TemplateDef): LinearLayout {
         val accent = Color.parseColor(tpl.accentHex)
         return LinearLayout(this).apply {
@@ -450,17 +493,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(10), dp(8), dp(10))
             setOnClickListener { openTemplateConfig(tpl) }
 
-            val badge = FrameLayout(this@MainActivity).apply {
-                background = roundedBox(accent, accent, 10, 0)
-                addView(TextView(this@MainActivity).apply {
-                    text = tpl.badge.take(2).uppercase()
-                    textSize = 11f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
-                }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            }
-            addView(badge, LinearLayout.LayoutParams(dp(34), dp(34)))
+            addView(buildTemplateIconView(tpl.id, 36))
             addView(TextView(this@MainActivity).apply {
                 text = tpl.title
                 textSize = 12f
@@ -486,17 +519,7 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             setOnClickListener { openTemplateConfig(tpl) }
 
-            val badge = FrameLayout(this@MainActivity).apply {
-                val c = Color.parseColor(tpl.accentHex)
-                background = roundedBox(c, c, 8, 0)
-                addView(TextView(this@MainActivity).apply {
-                    text = if (tpl.id == "webviewide") "WV" else "RS"
-                    textSize = 11f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
-                }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            }
+            val badge = buildTemplateIconView(tpl.id, 28)
             val texts = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), 0, 0, 0)
@@ -818,17 +841,7 @@ class MainActivity : Activity() {
                 setPadding(dp(10), dp(8), dp(10), dp(8))
             }
 
-            val icon = FrameLayout(this).apply {
-                val c = try { Color.parseColor(accentHex) } catch (_: Exception) { accentBlue() }
-                background = roundedBox(c, c, 8, 0)
-                addView(TextView(this@MainActivity).apply {
-                    text = badge.take(2).uppercase()
-                    textSize = 10f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
-                }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            }
+            val icon = buildTemplateIconView(obj.optString("type", "kotlin"), 28)
 
             val info = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1370,5 +1383,13 @@ class VectorIconView(context: Context, private val kind: String, color: Int) : V
                 canvas.drawPath(p, paint)
             }
         }
+    }
+}
+
+// ScrollView tinggi dinamis: WRAP_CONTENT sampai maxHeightPx (persis CSS max-h-56)
+class MaxHeightScrollView(context: Context, private val maxHeightPx: Int) : ScrollView(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val cappedHeight = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+        super.onMeasure(widthMeasureSpec, cappedHeight)
     }
 }
