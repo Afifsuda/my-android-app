@@ -10,14 +10,14 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
-import androidx.appcompat.app.AppCompatActivity
+import android.app.Activity
 
 /**
  * KotlinIDE — Native Android OpenGL ES 3.0 SDF IDE Shell
  * 99% rendered via GLSurfaceView (GLES 3.0 Instanced SDF Ubershader).
  * Minimal native View hybrid: 1 hidden EditText strictly for IME / soft keyboard.
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private lateinit var glView: IdeGlSurfaceView
     private lateinit var imeInput: EditText
