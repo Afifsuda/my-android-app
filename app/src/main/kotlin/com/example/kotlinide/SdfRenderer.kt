@@ -96,7 +96,7 @@ class SdfRenderer(
 
         val surface = if (dark) 0xFF2D333B.toInt() else 0xFFFFFFFF.toInt()
         val border = if (dark) 0xFF444C56.toInt() else 0xFFDDE3EC.toInt()
-        val textCol = if (dark) 0xFFCDd9E5.toInt() else 0xFF1E293B.toInt()
+        val textCol = if (dark) 0xFFCDD9E5.toInt() else 0xFF1E293B.toInt()
         val muted = if (dark) 0xFF768390.toInt() else 0xFF94A3B8.toInt()
         val accent = 0xFF2563EB.toInt()
 
