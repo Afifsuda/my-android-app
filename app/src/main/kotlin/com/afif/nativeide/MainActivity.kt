@@ -1,6 +1,11 @@
 package com.afif.nativeide
 
 import android.app.Activity
+import android.webkit.WebViewClient
+import android.webkit.WebView
+import android.provider.DocumentsContract
+import android.os.Environment
+import android.app.DownloadManager
 import android.text.style.ForegroundColorSpan
 import android.text.Spannable
 import java.net.URLEncoder
@@ -99,6 +104,13 @@ class MainActivity : Activity() {
     private lateinit var buildCopyErrorBtn: TextView
     private lateinit var buildDownloadApkBtn: TextView
     private var lastReleaseApkUrl = ""
+    private var lastReleaseApkName = "app-release.apk"
+    private var activeTreeUriStr = ""
+    private var uiFont: Typeface = Typeface.SANS_SERIF
+    private var monoFont: Typeface = Typeface.MONOSPACE
+    private lateinit var previewBtnWrap: FrameLayout
+    private lateinit var webPreviewModal: FrameLayout
+    private lateinit var webPreviewView: WebView
     private var pollRunnable: Runnable? = null
     private var highlightRunnable: Runnable? = null
     private val dirtyPaths = mutableSetOf<String>()
@@ -194,6 +206,9 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         isDark = prefs.getBoolean(KEY_DARK, false)
 
+        try { uiFont = Typeface.createFromAsset(assets, "fonts/Inter.ttf") } catch (_: Exception) { uiFont = Typeface.SANS_SERIF }
+        try { monoFont = Typeface.createFromAsset(assets, "fonts/JetBrainsMono.ttf") } catch (_: Exception) { monoFont = Typeface.MONOSPACE }
+
         // Init Rust Core Engine
         NativeCore.nativeInit()
 
@@ -214,8 +229,15 @@ class MainActivity : Activity() {
             val uri = data?.data ?: return
             val docPath = uri.lastPathSegment ?: uri.toString()
             val clean = docPath.replace("primary:", "/storage/emulated/0/")
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            activeTreeUriStr = uri.toString()
             cfgLocInput.setText(clean)
-            Toast.makeText(this, "Folder dipilih: $clean", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Folder dipilih & disinkronkan: $clean", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -637,7 +659,7 @@ class MainActivity : Activity() {
         cfgLocInput = EditText(this).apply {
             hint = "projects/umum"
             textSize = 12f
-            typeface = Typeface.MONOSPACE
+            typeface = monoFont
             setTextColor(textPrimary())
             setHintTextColor(textMuted())
             background = roundedBox(bgSubtle(), borderColor(), 8, 1)
@@ -674,7 +696,7 @@ class MainActivity : Activity() {
         cfgBranchInput = EditText(this).apply {
             hint = "main"
             textSize = 12f
-            typeface = Typeface.MONOSPACE
+            typeface = monoFont
             setTextColor(textPrimary())
             setHintTextColor(textMuted())
             background = roundedBox(bgSubtle(), borderColor(), 8, 1)
@@ -724,7 +746,7 @@ class MainActivity : Activity() {
         val input = EditText(this).apply {
             hint = hintText
             textSize = 12f
-            if (mono) typeface = Typeface.MONOSPACE
+            if (mono) typeface = monoFont
             setTextColor(textPrimary())
             setHintTextColor(textMuted())
             background = roundedBox(bgSubtle(), borderColor(), 8, 1)
@@ -826,11 +848,20 @@ class MainActivity : Activity() {
         NativeCore.nativeClearFiles()
         var firstPath = ""
         if (filesObj != null && filesObj.length() > 0) {
+            val existingKeys = mutableSetOf<String>()
             val keys = filesObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
+                existingKeys.add(k)
                 NativeCore.nativeWriteFile(k, filesObj.optString(k, ""))
                 if (firstPath.isEmpty()) firstPath = k
+            }
+            // Auto-sync any newly added starter file from template into existing saved project
+            val latestDefaults = starterFilesForTemplate(fallbackTplId, appName, pkg)
+            for ((dp, dc) in latestDefaults) {
+                if (!existingKeys.contains(dp)) {
+                    NativeCore.nativeWriteFile(dp, dc)
+                }
             }
         } else {
             val defaults = starterFilesForTemplate(fallbackTplId, appName, pkg)
@@ -951,7 +982,7 @@ class MainActivity : Activity() {
             info.addView(TextView(this).apply {
                 text = pkg
                 textSize = 10f
-                typeface = Typeface.MONOSPACE
+                typeface = monoFont
                 setTextColor(textSub())
             })
             info.addView(TextView(this).apply {
@@ -1008,6 +1039,7 @@ class MainActivity : Activity() {
         val pkg = entry.optString("packageName", "com.example.app")
         activePackageName = pkg
         activeBranch = entry.optString("branch", "nativeide").ifBlank { "nativeide" }
+        activeTreeUriStr = entry.optString("treeUri", "")
         val firstPath = loadProjectIntoRust(entry.optJSONObject("files"), activeTemplateId, activeProjectName, pkg)
 
         dirtyPaths.clear()
@@ -1042,6 +1074,9 @@ class MainActivity : Activity() {
         startScreen.visibility = View.GONE
         editorScreen.visibility = View.VISIBLE
         openFile(firstPath)
+        if (::previewBtnWrap.isInitialized) {
+            previewBtnWrap.visibility = if (activeTemplateId == "web") View.VISIBLE else View.GONE
+        }
         renderFileTree()
         renderTabs()
     }
@@ -1070,7 +1105,7 @@ class MainActivity : Activity() {
         }
 
         lineNumbersView = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
+            typeface = monoFont
             textSize = 14f
             gravity = Gravity.END
             setTextColor(textMuted())
@@ -1085,7 +1120,7 @@ class MainActivity : Activity() {
         }
 
         codeEditor = EditText(this).apply {
-            typeface = Typeface.MONOSPACE
+            typeface = monoFont
             textSize = 14f
             setTextColor(textPrimary())
             setHintTextColor(textMuted())
@@ -1139,7 +1174,7 @@ class MainActivity : Activity() {
         menuButton = TextView(this).apply {
             text = "="
             textSize = 18f
-            typeface = Typeface.MONOSPACE
+            typeface = monoFont
             setTextColor(textBody())
             gravity = Gravity.CENTER
             background = roundedBox(bgCard(), borderColor(), 999, 1)
@@ -1350,6 +1385,12 @@ class MainActivity : Activity() {
         toolbar.addView(toolbarIconBtn(R.drawable.tb_left, iconActive) { moveCursor(-1) })
         toolbar.addView(toolbarIconBtn(R.drawable.tb_right, iconActive) { moveCursor(1) })
         toolbar.addView(toolbarIconBtn(R.drawable.tb_save, iconActive) { saveCurrentFile() })
+        previewBtnWrap = toolbarIconBtn(R.drawable.tb_preview, Color.parseColor(if (isDark) "#34D399" else "#059669")) {
+            openWebLivePreview()
+        }.apply {
+            visibility = if (activeTemplateId == "web") View.VISIBLE else View.GONE
+        }
+        toolbar.addView(previewBtnWrap)
         toolbar.addView(toolbarIconBtn(R.drawable.tb_run, iconActive) {
             runGithubBuild()
         })
@@ -1369,6 +1410,7 @@ class MainActivity : Activity() {
         })
 
         buildBuildPanelAndGhModal()
+        buildWebPreviewModal()
 
         rootFrame.addView(editorScreen, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1997,6 +2039,7 @@ class MainActivity : Activity() {
         val text = codeEditor.text.toString()
         NativeCore.nativeWriteFile(activePath, text)
         persistActiveFileToSavedProject(activePath, text)
+        if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(activePath, text)
         dirtyPaths.remove(activePath)
         renderTabs()
         updateHistoryIcons()
@@ -2201,11 +2244,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
             setOnClickListener {
                 if (lastReleaseApkUrl.isNotEmpty()) {
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(lastReleaseApkUrl)))
-                    } catch (_: Exception) {
-                        Toast.makeText(this@MainActivity, lastReleaseApkUrl, Toast.LENGTH_SHORT).show()
-                    }
+                    downloadApkToFolder(lastReleaseApkUrl, releaseFolderForTemplate(activeTemplateId), lastReleaseApkName)
                 }
             }
         }
@@ -2218,7 +2257,7 @@ class MainActivity : Activity() {
         val bpScroll = MaxHeightScrollView(this, dp(220))
         buildLogText = TextView(this).apply {
             textSize = 11f
-            typeface = Typeface.MONOSPACE
+            typeface = monoFont
             setTextColor(textSub())
             setBackgroundColor(bgBase())
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -2286,7 +2325,7 @@ class MainActivity : Activity() {
             return EditText(this).apply {
                 hint = hintText
                 textSize = 12f
-                if (mono) typeface = Typeface.MONOSPACE
+                if (mono) typeface = monoFont
                 setTextColor(if (readOnly) textSub() else textPrimary())
                 setHintTextColor(textMuted())
                 background = roundedBox(if (readOnly) bgSubtle() else bgBase(), borderColor(), 8, 1)
@@ -2330,7 +2369,7 @@ class MainActivity : Activity() {
         var patVisible = false
         ghTokenInput = makeInput("ghp_xxxxxxxxxxxx", mono = true).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            typeface = Typeface.MONOSPACE
+            typeface = monoFont
         }
         val togglePatBtn = TextView(this).apply {
             text = "Lihat"
@@ -2347,7 +2386,7 @@ class MainActivity : Activity() {
                 } else {
                     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 }
-                ghTokenInput.typeface = Typeface.MONOSPACE
+                ghTokenInput.typeface = monoFont
                 ghTokenInput.setSelection(sel.coerceIn(0, ghTokenInput.text.length))
                 text = if (patVisible) "Tutup" else "Lihat"
             }
@@ -2738,7 +2777,10 @@ class MainActivity : Activity() {
                                     buildLogText.text = renderedLog + "\n\n🎉 Build sukses!" + if (apkUrl.isNotEmpty()) " Klik \"Download APK\" di atas." else " Klik \"Releases\" untuk unduh APK."
                                     if (apkUrl.isNotEmpty()) {
                                         lastReleaseApkUrl = apkUrl
+                                        val safeName = activeProjectName.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { releaseFolderForTemplate(activeTemplateId) }
+                                        lastReleaseApkName = "$safeName-r$runNum.apk"
                                         buildDownloadApkBtn.visibility = View.VISIBLE
+                                        downloadApkToFolder(apkUrl, releaseFolderForTemplate(activeTemplateId), lastReleaseApkName)
                                     }
                                 }
                             } else {
@@ -2958,6 +3000,192 @@ class MainActivity : Activity() {
         renderFileTree()
         renderTabs()
         Toast.makeText(this, "Projek direset ke template bawaan", Toast.LENGTH_SHORT).show()
+    }
+
+    // ==================== DOWNLOAD MANAGER, SAF SYNC & WEB LIVE PREVIEW ====================
+
+    private fun releaseFolderForTemplate(tplId: String): String {
+        return when (tplId) {
+            "kotlin" -> "Kotlin"
+            "flutter" -> "Flutter"
+            "rust" -> "Rust"
+            "web", "webviewide" -> "Web"
+            "kotlinrustide" -> "NativeIDE"
+            else -> "Web"
+        }
+    }
+
+    private fun downloadApkToFolder(apkUrl: String, subFolder: String, fileName: String) {
+        try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val req = DownloadManager.Request(Uri.parse(apkUrl)).apply {
+                setTitle(fileName)
+                setDescription("Mengunduh APK ke Download/$subFolder/")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "$subFolder/$fileName")
+                setMimeType("application/vnd.android.package-archive")
+            }
+            dm.enqueue(req)
+            Toast.makeText(this, "Mengunduh ke Download/$subFolder/$fileName", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
+            } catch (_: Exception) {
+                Toast.makeText(this, apkUrl, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun syncSingleFileToSaf(relPath: String, content: String) {
+        val treeUriStr = activeTreeUriStr
+        if (treeUriStr.isEmpty()) return
+        Thread {
+            try {
+                val treeUri = Uri.parse(treeUriStr)
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                var parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val parts = relPath.split('/').filter { it.isNotBlank() }
+                if (parts.isEmpty()) return@Thread
+
+                fun findChild(parentUri: Uri, name: String): Pair<Uri, String>? {
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                        treeUri,
+                        DocumentsContract.getDocumentId(parentUri)
+                    )
+                    contentResolver.query(
+                        childrenUri,
+                        arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+                        null, null, null
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            if (c.getString(1) == name) {
+                                return Pair(DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0)), c.getString(2))
+                            }
+                        }
+                    }
+                    return null
+                }
+
+                for (i in 0 until parts.size - 1) {
+                    val dirName = parts[i]
+                    val found = findChild(parentDocUri, dirName)
+                    parentDocUri = if (found != null) {
+                        found.first
+                    } else {
+                        DocumentsContract.createDocument(contentResolver, parentDocUri, DocumentsContract.Document.MIME_TYPE_DIR, dirName) ?: return@Thread
+                    }
+                }
+                val fileName = parts.last()
+                val existing = findChild(parentDocUri, fileName)
+                val targetUri = existing?.first ?: DocumentsContract.createDocument(contentResolver, parentDocUri, "text/plain", fileName) ?: return@Thread
+                contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                }
+            } catch (_: Exception) {}
+        }.start()
+    }
+
+    private fun buildWebPreviewModal() {
+        webPreviewModal = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#800F172A"))
+            elevation = dp(20).toFloat()
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { webPreviewModal.visibility = View.GONE }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(bgCard(), borderColor(), 16, 1)
+            elevation = dp(24).toFloat()
+            isClickable = true
+            setOnClickListener { }
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(10), dp(8))
+        }
+        head.addView(View(this).apply {
+            background = roundedBox(Color.parseColor("#10B981"), Color.TRANSPARENT, 999, 0)
+        }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+        head.addView(TextView(this).apply {
+            text = "Live Preview — Web"
+            textSize = 12f
+            typeface = uiFont
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textPrimary())
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val refreshWrap = FrameLayout(this).apply {
+            setOnClickListener { renderWebPreviewContent() }
+        }
+        refreshWrap.addView(ImageView(this).apply {
+            setImageResource(R.drawable.tb_refresh)
+            setColorFilter(textBody(), PorterDuff.Mode.SRC_IN)
+        }, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+        head.addView(refreshWrap, LinearLayout.LayoutParams(dp(28), dp(28)))
+        head.addView(TextView(this).apply {
+            text = "×"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(textMuted())
+            setOnClickListener { webPreviewModal.visibility = View.GONE }
+        }, LinearLayout.LayoutParams(dp(28), dp(28)))
+
+        val divider = View(this).apply { setBackgroundColor(borderColor()) }
+        webPreviewView = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            webViewClient = WebViewClient()
+            setBackgroundColor(Color.WHITE)
+        }
+        card.addView(head)
+        card.addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        card.addView(webPreviewView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val modalW = (resources.configuration.screenWidthDp - 24).coerceAtMost(640).coerceAtLeast(280)
+        val modalH = (resources.configuration.screenHeightDp * 0.80f).toInt().coerceAtLeast(360)
+        webPreviewModal.addView(card, FrameLayout.LayoutParams(dp(modalW), dp(modalH), Gravity.CENTER))
+        editorScreen.addView(webPreviewModal, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun renderWebPreviewContent() {
+        saveCurrentFile(silent = true)
+        val allFiles = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+        var html = NativeCore.nativeReadFile(allFiles.firstOrNull { it.endsWith("index.html") } ?: "index.html")
+        if (html.isBlank()) html = "<html><body><h3>index.html kosong</h3></body></html>"
+
+        val cssSb = StringBuilder()
+        for (fp in allFiles.filter { it.endsWith(".css") }) {
+            cssSb.append("\n/* ").append(fp).append(" */\n").append(NativeCore.nativeReadFile(fp))
+        }
+        val jsSb = StringBuilder()
+        for (fp in allFiles.filter { it.endsWith(".js") }) {
+            jsSb.append("\n// ").append(fp).append("\n").append(NativeCore.nativeReadFile(fp))
+        }
+        if (cssSb.isNotEmpty()) {
+            html = if (html.contains("</head>", ignoreCase = true)) {
+                html.replace(Regex("</head>", RegexOption.IGNORE_CASE), "<style>$cssSb</style></head>")
+            } else {
+                "<style>$cssSb</style>$html"
+            }
+        }
+        if (jsSb.isNotEmpty()) {
+            html = if (html.contains("</body>", ignoreCase = true)) {
+                html.replace(Regex("</body>", RegexOption.IGNORE_CASE), "<script>$jsSb</script></body>")
+            } else {
+                "$html<script>$jsSb</script>"
+            }
+        }
+        webPreviewView.loadDataWithBaseURL("https://preview.local/", html, "text/html", "UTF-8", null)
+    }
+
+    private fun openWebLivePreview() {
+        if (!::webPreviewModal.isInitialized) buildWebPreviewModal()
+        renderWebPreviewContent()
+        webPreviewModal.visibility = View.VISIBLE
+        webPreviewModal.bringToFront()
+        webPreviewModal.requestLayout()
     }
 
     private fun toggleTheme() {
