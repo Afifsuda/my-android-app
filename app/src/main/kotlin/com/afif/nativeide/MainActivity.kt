@@ -1,6 +1,11 @@
 package com.afif.nativeide
 
 import android.app.Activity
+import android.webkit.WebChromeClient
+import android.webkit.JavascriptInterface
+import android.os.Vibrator
+import android.os.VibrationEffect
+import android.os.Build
 import android.webkit.WebViewClient
 import android.webkit.WebView
 import android.provider.DocumentsContract
@@ -3218,7 +3223,10 @@ class MainActivity : Activity() {
         webPreviewView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = true
             webViewClient = WebViewClient()
+            webChromeClient = WebChromeClient()
+            addJavascriptInterface(PreviewAndroidBridge(this@MainActivity), "AndroidBridge")
             setBackgroundColor(Color.WHITE)
         }
         card.addView(head)
@@ -3406,5 +3414,62 @@ class MaxHeightScrollView(context: Context, private val maxHeightPx: Int) : Scro
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val cappedHeight = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
         super.onMeasure(widthMeasureSpec, cappedHeight)
+    }
+}
+
+// Bridge native untuk Live Preview template Web (1:1 dengan template web MainActivity.kt)
+class PreviewAndroidBridge(private val activity: Activity) {
+
+    @JavascriptInterface
+    fun toast(message: String) {
+        activity.runOnUiThread {
+            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @JavascriptInterface
+    fun vibrate(ms: Long) {
+        try {
+            val vibrator = activity.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            val duration = ms.coerceIn(10L, 1000L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(duration)
+            }
+        } catch (_: Exception) {}
+    }
+
+    @JavascriptInterface
+    fun getDeviceInfo(): String {
+        return try {
+            val pkg = activity.packageManager.getPackageInfo(activity.packageName, 0)
+            JSONObject()
+                .put("manufacturer", Build.MANUFACTURER)
+                .put("model", Build.MODEL)
+                .put("sdkInt", Build.VERSION.SDK_INT)
+                .put("appVersion", pkg.versionName ?: "1.0")
+                .toString(2)
+        } catch (_: Exception) {
+            "{}"
+        }
+    }
+
+    @JavascriptInterface
+    fun copyText(text: String) {
+        activity.runOnUiThread {
+            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
+            cm.setPrimaryClip(ClipData.newPlainText("App", text))
+        }
+    }
+
+    @JavascriptInterface
+    fun openUrl(url: String) {
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Exception) {}
+        }
     }
 }
