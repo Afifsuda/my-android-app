@@ -2438,8 +2438,7 @@ class MainActivity : Activity() {
 
     private fun appendBuildLog(line: String) {
         val cur = buildLogText.text.toString()
-        buildLogText.text = if (cur.isEmpty()) line else "$cur
-$line"
+        buildLogText.text = if (cur.isEmpty()) line else "$cur\n$line"
     }
 
     private fun ghApiCall(cfg: GhConfig, endpoint: String, method: String = "GET", bodyJson: String? = null): String {
@@ -2494,10 +2493,7 @@ $line"
                     val sha = item.optString("sha").take(7)
                     val msg = item.optJSONObject("commit")?.optString("message")?.lines()?.firstOrNull() ?: ""
                     val date = item.optJSONObject("commit")?.optJSONObject("author")?.optString("date")?.take(16)?.replace('T', ' ') ?: ""
-                    sb.append("$sha · $date
-  $msg
-
-")
+                    sb.append("$sha · $date\n  $msg\n\n")
                 }
                 val textOut = if (sb.isEmpty()) "Belum ada commit di branch ini." else sb.toString().trim()
                 uiHandler.post {
@@ -2538,7 +2534,7 @@ $line"
                     val obj = treeArr.optJSONObject(i) ?: continue
                     if (obj.optString("type") == "blob") {
                         val p = obj.optString("path")
-                        if (!Regex("\.(png|jpg|jpeg|gif|webp|ico|apk|aab|zip|so|jar|ttf|otf)$", RegexOption.IGNORE_CASE).containsMatchIn(p)) {
+                        if (!Regex("\\.(png|jpg|jpeg|gif|webp|ico|apk|aab|zip|so|jar|ttf|otf)$", RegexOption.IGNORE_CASE).containsMatchIn(p)) {
                             blobs.add(p)
                         }
                     }
@@ -2547,8 +2543,7 @@ $line"
                 for (p in blobs.take(40)) {
                     try {
                         val cObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$p?ref=$brEnc"))
-                        val b64 = cObj.optString("content").replace("
-", "")
+                        val b64 = cObj.optString("content").replace("\n", "")
                         if (b64.isNotEmpty()) {
                             val decoded = String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
                             NativeCore.nativeCreateFile(p)
