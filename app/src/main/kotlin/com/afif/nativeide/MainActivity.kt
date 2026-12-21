@@ -108,8 +108,7 @@ data class TemplateDef(
 
 class MainActivity : Activity(), LifecycleOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
-    override val lifecycle: Lifecycle
-        get() = lifecycleRegistry
+    override fun getLifecycle(): Lifecycle = lifecycleRegistry
 
     private val PREFS_NAME = "ide_native_prefs"
     private val KEY_DARK = "dark"
@@ -293,8 +292,55 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     @Suppress("DEPRECATION")
+
+    internal fun handleFilePickerResult(resultCode: Int, data: Intent?, targetWebView: WebView?) {
+        val wv = targetWebView ?: return
+        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+            wv.post { wv.evaluateJavascript("if (window.onFilePicked) window.onFilePicked(null);", null) }
+            return
+        }
+        val uri = data.data ?: return
+        try {
+            var displayName = uri.lastPathSegment ?: "file"
+            var fileSize = -1L
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (c.moveToFirst()) {
+                    if (nameIdx >= 0) displayName = c.getString(nameIdx) ?: displayName
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) fileSize = c.getLong(sizeIdx)
+                }
+            }
+            val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+            val payload = JSONObject()
+                .put("name", displayName)
+                .put("mime", mime)
+                .put("size", fileSize)
+                .put("uri", uri.toString())
+            if (fileSize in 0..524288) {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null) {
+                    if (mime.startsWith("text/") || mime.contains("json") || mime.contains("xml") || mime.contains("javascript")) {
+                        payload.put("text", String(bytes, Charsets.UTF_8))
+                    } else {
+                        payload.put("base64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                    }
+                }
+            }
+            val jsArg = payload.toString()
+            wv.post { wv.evaluateJavascript("if (window.onFilePicked) window.onFilePicked($jsArg);", null) }
+        } catch (e: Exception) {
+            val err = JSONObject().put("ok", false).put("error", e.message ?: "ERROR").toString()
+            wv.post { wv.evaluateJavascript("if (window.onFilePicked) window.onFilePicked($err);", null) }
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4103) {
+            handleFilePickerResult(resultCode, data, if (this::webPreviewView.isInitialized) webPreviewView else null)
+            return
+        }
         if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             val docPath = uri.lastPathSegment ?: uri.toString()
@@ -4093,6 +4139,28 @@ class PreviewAndroidBridge(private val activity: Activity, private val webViewPr
                     dialog.show()
                 } catch (e: Exception) {
                     toast("Gagal buka Maps: " + (e.message ?: "error"))
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun openFilePicker(mimeType: String): Boolean {
+        return try {
+            val safeMime = mimeType.ifBlank { "*/*" }
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = safeMime
+            }
+            activity.runOnUiThread {
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, 4103)
+                } catch (e: Exception) {
+                    toast("Gagal buka pemilih file: " + (e.message ?: "error"))
                 }
             }
             true
