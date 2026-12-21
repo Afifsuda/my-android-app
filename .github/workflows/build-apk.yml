@@ -43,6 +43,11 @@ jobs:
               rm -f "$f"
             done
           fi
+          for f in app/src/main/res/mipmap-*/*.png.b64; do
+            [ -f "$f" ] || continue
+            tr -d '\n\r ' < "$f" | base64 -d > "${f%.b64}"
+            rm -f "$f"
+          done
           if [ -f app/src/main/res/drawable-nodpi/ic_kotlin.png.b64 ]; then
             base64 --decode app/src/main/res/drawable-nodpi/ic_kotlin.png.b64 > app/src/main/res/drawable-nodpi/ic_kotlin.png
             rm -f app/src/main/res/drawable-nodpi/ic_kotlin.png.b64
