@@ -3934,14 +3934,14 @@ class MainActivity : Activity(), LifecycleOwner {
         }
         if (cssSb.isNotEmpty()) {
             html = if (html.contains("</head>", ignoreCase = true)) {
-                html.replace(Regex("</head>", RegexOption.IGNORE_CASE), "<style>$cssSb</style></head>")
+                html.replace(Regex("</head>", RegexOption.IGNORE_CASE)) { "<style>$cssSb</style></head>" }
             } else {
                 "<style>$cssSb</style>$html"
             }
         }
         if (jsSb.isNotEmpty()) {
             html = if (html.contains("</body>", ignoreCase = true)) {
-                html.replace(Regex("</body>", RegexOption.IGNORE_CASE), "<script>$jsSb</script></body>")
+                html.replace(Regex("</body>", RegexOption.IGNORE_CASE)) { "<script>$jsSb</script></body>" }
             } else {
                 "$html<script>$jsSb</script>"
             }
