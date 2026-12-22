@@ -306,6 +306,27 @@ class MainActivity : Activity(), LifecycleOwner {
 
     @Suppress("DEPRECATION")
 
+
+    internal fun handleSafFolderResult(resultCode: Int, data: Intent?, targetWebView: WebView?) {
+        val wv = targetWebView ?: return
+        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+            wv.post { wv.evaluateJavascript("if (window.onSafFolderPicked) window.onSafFolderPicked(null);", null) }
+            return
+        }
+        val uri = data.data ?: return
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: Exception) {}
+        getSharedPreferences("web_bridge_prefs", Context.MODE_PRIVATE)
+            .edit().putString("saf_tree_uri", uri.toString()).apply()
+        val label = (uri.lastPathSegment ?: uri.toString()).replace("primary:", "/storage/emulated/0/")
+        val payload = JSONObject().put("picked", true).put("uri", uri.toString()).put("name", label).toString()
+        wv.post { wv.evaluateJavascript("if (window.onSafFolderPicked) window.onSafFolderPicked($payload);", null) }
+    }
+
     internal fun handleFilePickerResult(resultCode: Int, data: Intent?, targetWebView: WebView?) {
         val wv = targetWebView ?: return
         if (resultCode != Activity.RESULT_OK || data?.data == null) {
@@ -352,6 +373,10 @@ class MainActivity : Activity(), LifecycleOwner {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 4103) {
             handleFilePickerResult(resultCode, data, if (this::webPreviewView.isInitialized) webPreviewView else null)
+            return
+        }
+        if (requestCode == 4104) {
+            handleSafFolderResult(resultCode, data, if (this::webPreviewView.isInitialized) webPreviewView else null)
             return
         }
         if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK) {
@@ -4734,4 +4759,224 @@ class PreviewAndroidBridge(private val activity: Activity, private val webViewPr
             false
         }
     }
+
+    // ==================== FULL SAF FILE I/O BRIDGE ====================
+
+    private fun safTreeUri(): Uri? {
+        val raw = prefs.getString("saf_tree_uri", "") ?: ""
+        return if (raw.isNotBlank()) try { Uri.parse(raw) } catch (_: Exception) { null } else null
+    }
+
+    private fun safFindChild(treeUri: Uri, parentUri: Uri, name: String): Triple<Uri, String, Long>? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri,
+            DocumentsContract.getDocumentId(parentUri)
+        )
+        activity.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+            ),
+            null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1) == name) {
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0))
+                    val mime = c.getString(2) ?: ""
+                    val size = if (c.isNull(3)) -1L else c.getLong(3)
+                    return Triple(docUri, mime, size)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun safResolve(treeUri: Uri, relPath: String, createParents: Boolean = false): Triple<Uri, String, Long>? {
+        val clean = relPath.trim().trim('/').replace("\\", "/")
+        if (clean.contains("..")) return null
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        var cur = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        if (clean.isEmpty()) return Triple(cur, DocumentsContract.Document.MIME_TYPE_DIR, -1L)
+        val parts = clean.split('/').filter { it.isNotBlank() }
+        for (i in parts.indices) {
+            val part = parts[i]
+            val found = safFindChild(treeUri, cur, part)
+            if (found != null) {
+                if (i == parts.lastIndex) return found
+                cur = found.first
+            } else if (createParents && i < parts.lastIndex) {
+                cur = DocumentsContract.createDocument(
+                    activity.contentResolver, cur, DocumentsContract.Document.MIME_TYPE_DIR, part
+                ) ?: return null
+            } else {
+                return null
+            }
+        }
+        return Triple(cur, DocumentsContract.Document.MIME_TYPE_DIR, -1L)
+    }
+
+    @JavascriptInterface
+    fun pickSafFolder(): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                )
+            }
+            activity.runOnUiThread {
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, 4104)
+                } catch (e: Exception) {
+                    toast("Gagal buka pemilih folder: " + (e.message ?: "error"))
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun getSafFolderInfo(): String {
+        val uri = safTreeUri() ?: return JSONObject().put("picked", false).toString()
+        val label = (uri.lastPathSegment ?: uri.toString()).replace("primary:", "/storage/emulated/0/")
+        return JSONObject()
+            .put("picked", true)
+            .put("uri", uri.toString())
+            .put("name", label)
+            .toString()
+    }
+
+    @JavascriptInterface
+    fun listSafFolder(relPath: String): String {
+        return try {
+            val treeUri = safTreeUri() ?: return JSONObject().put("ok", false).put("error", "FOLDER_NOT_PICKED").toString()
+            val dir = safResolve(treeUri, relPath, false)
+                ?: return JSONObject().put("ok", false).put("error", "PATH_NOT_FOUND").toString()
+            val arr = JSONArray()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri,
+                DocumentsContract.getDocumentId(dir.first)
+            )
+            val prefix = relPath.trim().trim('/')
+            activity.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE
+                ),
+                null, null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val name = c.getString(0) ?: continue
+                    val mime = c.getString(1) ?: ""
+                    val size = if (c.isNull(2)) -1L else c.getLong(2)
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val full = if (prefix.isEmpty()) name else "$prefix/$name"
+                    arr.put(
+                        JSONObject()
+                            .put("name", name)
+                            .put("path", full)
+                            .put("isDir", isDir)
+                            .put("size", size)
+                    )
+                }
+            }
+            JSONObject().put("ok", true).put("items", arr).toString()
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "ERROR").toString()
+        }
+    }
+
+    @JavascriptInterface
+    fun readSafFile(relPath: String): String {
+        return try {
+            val treeUri = safTreeUri() ?: return JSONObject().put("ok", false).put("error", "FOLDER_NOT_PICKED").toString()
+            val target = safResolve(treeUri, relPath, false)
+                ?: return JSONObject().put("ok", false).put("error", "FILE_NOT_FOUND").toString()
+            val bytes = activity.contentResolver.openInputStream(target.first)?.use { it.readBytes() }
+                ?: return JSONObject().put("ok", false).put("error", "READ_FAILED").toString()
+            val text = String(bytes, Charsets.UTF_8)
+            JSONObject().put("ok", true).put("path", relPath).put("text", text).toString()
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "ERROR").toString()
+        }
+    }
+
+    @JavascriptInterface
+    fun writeSafFile(relPath: String, content: String): Boolean {
+        return try {
+            val treeUri = safTreeUri() ?: return false
+            val clean = relPath.trim().trim('/').replace("\\", "/")
+            if (clean.isEmpty() || clean.contains("..")) return false
+            val parts = clean.split('/').filter { it.isNotBlank() }
+            if (parts.isEmpty()) return false
+            val parentRel = if (parts.size > 1) parts.dropLast(1).joinToString("/") else ""
+            val fileName = parts.last()
+            val parent = safResolve(treeUri, parentRel, createParents = true) ?: return false
+            val existing = safFindChild(treeUri, parent.first, fileName)
+            val targetUri = if (existing != null) {
+                existing.first
+            } else {
+                val created = DocumentsContract.createDocument(
+                    activity.contentResolver, parent.first, "application/octet-stream", fileName
+                ) ?: return false
+                try {
+                    var actualName: String? = null
+                    activity.contentResolver.query(
+                        created,
+                        arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                        null, null, null
+                    )?.use { c -> if (c.moveToFirst()) actualName = c.getString(0) }
+                    if (actualName != null && actualName != fileName) {
+                        DocumentsContract.renameDocument(activity.contentResolver, created, fileName) ?: created
+                    } else created
+                } catch (_: Exception) { created }
+            }
+            activity.contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+            } ?: return false
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun deleteSafFile(relPath: String): Boolean {
+        return try {
+            val treeUri = safTreeUri() ?: return false
+            val target = safResolve(treeUri, relPath, false) ?: return false
+            DocumentsContract.deleteDocument(activity.contentResolver, target.first)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun makeSafDir(relPath: String): Boolean {
+        return try {
+            val treeUri = safTreeUri() ?: return false
+            val clean = relPath.trim().trim('/').replace("\\", "/")
+            if (clean.isEmpty() || clean.contains("..")) return false
+            val parts = clean.split('/').filter { it.isNotBlank() }
+            val parentRel = if (parts.size > 1) parts.dropLast(1).joinToString("/") else ""
+            val dirName = parts.last()
+            val parent = safResolve(treeUri, parentRel, createParents = true) ?: return false
+            if (safFindChild(treeUri, parent.first, dirName) != null) return true
+            DocumentsContract.createDocument(
+                activity.contentResolver, parent.first, DocumentsContract.Document.MIME_TYPE_DIR, dirName
+            ) != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
 }
