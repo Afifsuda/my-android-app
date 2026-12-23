@@ -1027,13 +1027,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 NativeCore.nativeWriteFile(k, filesObj.optString(k, ""))
                 if (firstPath.isEmpty()) firstPath = k
             }
-            // Auto-sync any newly added starter file from template into existing saved project
-            val latestDefaults = starterFilesForTemplate(fallbackTplId, appName, pkg)
-            for ((dp, dc) in latestDefaults) {
-                if (!existingKeys.contains(dp)) {
-                    NativeCore.nativeWriteFile(dp, dc)
-                }
-            }
+            // Hormati daftar file tersimpan: jangan hidupkan kembali file template yang sudah dihapus user
         } else {
             val defaults = starterFilesForTemplate(fallbackTplId, appName, pkg)
             for ((p, c) in defaults) {
@@ -1853,7 +1847,6 @@ class MainActivity : Activity(), LifecycleOwner {
             if (idx != -1) openTabs[idx] = newPath
             if (activePath == oldPath) activePath = newPath
             if (dirtyPaths.remove(oldPath)) dirtyPaths.add(newPath)
-            persistActiveFileToSavedProject(newPath, content)
         } else {
             val oldPrefix = "$oldPath/"
             val newPrefix = "$newPath/"
@@ -1878,6 +1871,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 }
             }
         }
+        persistAllFilesToSavedProject()
         renderTabs()
         renderFileTree()
     }
@@ -1913,6 +1907,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 openFile(openTabs[0])
             }
         }
+        persistAllFilesToSavedProject()
         renderTabs()
         renderFileTree()
         updateLineNumbers()
