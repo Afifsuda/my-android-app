@@ -2874,6 +2874,31 @@ class MainActivity : Activity(), LifecycleOwner {
         }
     }
 
+    private fun persistAllFilesToSavedProject() {
+        if (activeProjectId.isEmpty()) return
+        synchronized(this) {
+            val arr = loadProjects()
+            val allPaths = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+            val newFilesObj = JSONObject()
+            for (fp in allPaths) {
+                newFilesObj.put(fp, NativeCore.nativeReadFile(fp))
+            }
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("id") == activeProjectId) {
+                    obj.put("files", newFilesObj)
+                    if (activeTreeUriStr.isNotEmpty()) obj.put("treeUri", activeTreeUriStr)
+                    obj.put("updatedAt", System.currentTimeMillis())
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_PROJECTS, arr.toString())
+                        .commit()
+                    return
+                }
+            }
+        }
+    }
+
     private fun executeMcpTool(name: String, args: JSONObject): Pair<Boolean, String> {
         return try {
             when (name) {
@@ -2905,9 +2930,9 @@ class MainActivity : Activity(), LifecycleOwner {
                     NativeCore.nativeCreateFile(path)
                     val ok = NativeCore.nativeWriteFile(path, content)
                     if (!ok) return false to "Gagal menulis file: $path"
+                    persistAllFilesToSavedProject()
                     if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, content)
                     uiHandler.post {
-                        persistActiveFileToSavedProject(path, content)
                         ensureFoldersForPath(path)
                         dirtyPaths.remove(path)
                         if (activePath == path && ::codeEditor.isInitialized) {
@@ -2928,9 +2953,9 @@ class MainActivity : Activity(), LifecycleOwner {
                     if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
                     NativeCore.nativeCreateFile(path)
                     NativeCore.nativeWriteFile(path, content)
+                    persistAllFilesToSavedProject()
                     if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, content)
                     uiHandler.post {
-                        persistActiveFileToSavedProject(path, content)
                         ensureFoldersForPath(path)
                         renderFileTree()
                         renderTabs()
@@ -2941,6 +2966,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     val path = args.optString("path", "").trim().trimStart('/')
                     if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
                     val ok = NativeCore.nativeDeleteFile(path)
+                    if (ok) persistAllFilesToSavedProject()
                     uiHandler.post {
                         dirtyPaths.remove(path)
                         openTabs.remove(path)
@@ -3460,13 +3486,22 @@ class MainActivity : Activity(), LifecycleOwner {
 
                 uiHandler.post {
                     appendBuildLog("📦 Sync selesai: $pushed diubah, $skipped di-skip (cache)")
-                    if (pushed == 0) {
-                        setBuildStatus("running", "Tidak ada perubahan, cek run terakhir...")
-                    } else {
-                        setBuildStatus("running", "Menunggu workflow berjalan...")
-                    }
+                    setBuildStatus("running", "Memicu workflow GitHub Actions...")
                 }
-                pollLatestWorkflowRun(cfg, if (pushed > 0) prevRunId else -1L)
+                var dispatchOk = false
+                try {
+                    val dispatchBody = JSONObject().put("ref", cfg.branch).toString()
+                    ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/workflows/build-apk.yml/dispatches", "POST", dispatchBody)
+                    dispatchOk = true
+                    uiHandler.post { appendBuildLog("🚀 Workflow build-apk.yml dipicu (${cfg.branch})") }
+                } catch (de: Exception) {
+                    val dMsg = de.message ?: "gagal dispatch"
+                    uiHandler.post { appendBuildLog("⚠ Dispatch gagal: $dMsg") }
+                }
+                uiHandler.post {
+                    setBuildStatus("running", if (dispatchOk) "Menunggu workflow berjalan..." else "Cek run terakhir...")
+                }
+                pollLatestWorkflowRun(cfg, if (dispatchOk || pushed > 0) prevRunId else -1L)
             } catch (e: Exception) {
                 val err = e.message ?: "Gagal Build/Sync"
                 uiHandler.post {
