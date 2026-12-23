@@ -23,6 +23,7 @@ import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.MarkerOptions
 import java.io.File
 import android.app.Activity
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.WindowInsetsController
 import android.speech.tts.TextToSpeech
@@ -162,6 +163,15 @@ class MainActivity : Activity(), LifecycleOwner {
     private lateinit var previewBtnWrap: FrameLayout
     private lateinit var webPreviewModal: FrameLayout
     private lateinit var webPreviewView: WebView
+    private lateinit var webPreviewBackBtn: FrameLayout
+    private lateinit var webPreviewDragBtn: FrameLayout
+    private val webPreviewAutoHideRunnable = Runnable {
+        if (::webPreviewBackBtn.isInitialized && webPreviewBackBtn.visibility == View.VISIBLE) {
+            webPreviewBackBtn.animate().alpha(0f).setDuration(220L).withEndAction {
+                webPreviewBackBtn.visibility = View.GONE
+            }.start()
+        }
+    }
     private var pollRunnable: Runnable? = null
     private var highlightRunnable: Runnable? = null
     private val dirtyPaths = mutableSetOf<String>()
@@ -3911,54 +3921,35 @@ class MainActivity : Activity(), LifecycleOwner {
         }.start()
     }
 
+    private fun showWebPreviewControls() {
+        if (!::webPreviewBackBtn.isInitialized) return
+        uiHandler.removeCallbacks(webPreviewAutoHideRunnable)
+        webPreviewBackBtn.animate().cancel()
+        if (webPreviewBackBtn.visibility != View.VISIBLE) {
+            webPreviewBackBtn.alpha = 0f
+            webPreviewBackBtn.visibility = View.VISIBLE
+        }
+        webPreviewBackBtn.animate().alpha(1f).setDuration(160L).start()
+        uiHandler.postDelayed(webPreviewAutoHideRunnable, 3000L)
+    }
+
+    private fun closeWebLivePreview() {
+        uiHandler.removeCallbacks(webPreviewAutoHideRunnable)
+        if (::webPreviewModal.isInitialized) {
+            webPreviewModal.visibility = View.GONE
+        }
+    }
+
     private fun buildWebPreviewModal() {
         webPreviewModal = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#800F172A"))
-            elevation = dp(20).toFloat()
+            setBackgroundColor(Color.WHITE)
+            elevation = dp(24).toFloat()
             visibility = View.GONE
             isClickable = true
             isFocusable = true
-            setOnClickListener { webPreviewModal.visibility = View.GONE }
         }
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBox(bgCard(), borderColor(), 16, 1)
-            elevation = dp(24).toFloat()
-            isClickable = true
-            setOnClickListener { }
-        }
-        val head = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(10), dp(8))
-        }
-        head.addView(View(this).apply {
-            background = roundedBox(Color.parseColor("#10B981"), Color.TRANSPARENT, 999, 0)
-        }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
-        head.addView(TextView(this).apply {
-            text = "Live Preview — Web"
-            textSize = 12f
-            typeface = uiFont
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(textPrimary())
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val refreshWrap = FrameLayout(this).apply {
-            setOnClickListener { renderWebPreviewContent() }
-        }
-        refreshWrap.addView(ImageView(this).apply {
-            setImageResource(R.drawable.tb_refresh)
-            setColorFilter(textBody(), PorterDuff.Mode.SRC_IN)
-        }, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
-        head.addView(refreshWrap, LinearLayout.LayoutParams(dp(28), dp(28)))
-        head.addView(TextView(this).apply {
-            text = "×"
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setTextColor(textMuted())
-            setOnClickListener { webPreviewModal.visibility = View.GONE }
-        }, LinearLayout.LayoutParams(dp(28), dp(28)))
 
-        val divider = View(this).apply { setBackgroundColor(borderColor()) }
+        // Full-screen edge-to-edge WebView (tanpa card / tanpa header fixed)
         webPreviewView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -3968,14 +3959,113 @@ class MainActivity : Activity(), LifecycleOwner {
             addJavascriptInterface(PreviewAndroidBridge(this@MainActivity) { webPreviewView }, "AndroidBridge")
             setBackgroundColor(Color.WHITE)
         }
-        card.addView(head)
-        card.addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-        card.addView(webPreviewView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        webPreviewModal.addView(
+            webPreviewView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
 
-        val modalW = (resources.configuration.screenWidthDp - 24).coerceAtMost(640).coerceAtLeast(280)
-        val modalH = (resources.configuration.screenHeightDp * 0.80f).toInt().coerceAtLeast(360)
-        webPreviewModal.addView(card, FrameLayout.LayoutParams(dp(modalW), dp(modalH), Gravity.CENTER))
-        editorScreen.addView(webPreviewModal, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // Tombol Kembali floating di kiri atas (auto-hide saat idle)
+        webPreviewBackBtn = FrameLayout(this).apply {
+            background = roundedBox(Color.parseColor("#CC111318"), Color.parseColor("#33FFFFFF"), 999, 1)
+            elevation = dp(12).toFloat()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { closeWebLivePreview() }
+        }
+        webPreviewBackBtn.addView(
+            VectorIconView(this, "back", Color.WHITE),
+            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+        )
+        webPreviewModal.addView(
+            webPreviewBackBtn,
+            FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START).apply {
+                leftMargin = dp(14)
+                topMargin = dp(14)
+            }
+        )
+
+        // Satu tombol floating bebas geser (slot masa depan untuk Console — saat ini untuk memunculkan tombol kembali)
+        val orbSize = dp(40)
+        val dragSlop = dp(6).toFloat()
+        webPreviewDragBtn = FrameLayout(this).apply {
+            background = roundedBox(Color.parseColor("#B3111318"), Color.parseColor("#55FFFFFF"), 999, 1)
+            elevation = dp(14).toFloat()
+            alpha = 0.55f
+            isClickable = true
+            isFocusable = true
+        }
+        // Ikon titik/kursor minimalis di tengah orb
+        webPreviewDragBtn.addView(
+            View(this).apply {
+                background = roundedBox(Color.parseColor("#E6FFFFFF"), Color.TRANSPARENT, 999, 0)
+            },
+            FrameLayout.LayoutParams(dp(10), dp(10), Gravity.CENTER)
+        )
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0f
+        var startY = 0f
+        var moved = false
+
+        webPreviewDragBtn.setOnTouchListener { v, ev ->
+            val parent = webPreviewModal
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    startX = v.translationX
+                    startY = v.translationY
+                    moved = false
+                    v.animate().alpha(1f).setDuration(120L).start()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (!moved && (kotlin.math.abs(dx) > dragSlop || kotlin.math.abs(dy) > dragSlop)) {
+                        moved = true
+                    }
+                    val maxX = (parent.width - v.width - dp(8)).coerceAtLeast(0).toFloat()
+                    val maxY = (parent.height - v.height - dp(8)).coerceAtLeast(0).toFloat()
+                    v.translationX = (startX + dx).coerceIn(dp(8).toFloat(), maxX)
+                    v.translationY = (startY + dy).coerceIn(dp(8).toFloat(), maxY)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().alpha(0.55f).setDuration(300L).start()
+                    if (!moved) {
+                        // Tap: tampilkan ulang tombol kembali (atau toggle sembunyi)
+                        if (webPreviewBackBtn.visibility == View.VISIBLE && webPreviewBackBtn.alpha > 0.5f) {
+                            uiHandler.removeCallbacks(webPreviewAutoHideRunnable)
+                            webPreviewBackBtn.animate().alpha(0f).setDuration(180L).withEndAction {
+                                webPreviewBackBtn.visibility = View.GONE
+                            }.start()
+                        } else {
+                            showWebPreviewControls()
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        webPreviewModal.addView(
+            webPreviewDragBtn,
+            FrameLayout.LayoutParams(orbSize, orbSize, Gravity.TOP or Gravity.START)
+        )
+        webPreviewModal.post {
+            val initX = (webPreviewModal.width - orbSize - dp(14)).coerceAtLeast(dp(8)).toFloat()
+            val initY = (webPreviewModal.height * 0.65f).coerceAtLeast(dp(64).toFloat())
+            webPreviewDragBtn.translationX = initX
+            webPreviewDragBtn.translationY = initY
+        }
+
+        editorScreen.addView(
+            webPreviewModal,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
     }
 
     private fun renderWebPreviewContent() {
@@ -4015,6 +4105,7 @@ class MainActivity : Activity(), LifecycleOwner {
         webPreviewModal.visibility = View.VISIBLE
         webPreviewModal.bringToFront()
         webPreviewModal.requestLayout()
+        showWebPreviewControls()
     }
 
     private fun toggleTheme() {
