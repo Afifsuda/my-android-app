@@ -1849,6 +1849,10 @@ class MainActivity : Activity(), LifecycleOwner {
             if (!NativeCore.nativeCreateFile(newPath)) return
             NativeCore.nativeWriteFile(newPath, content)
             NativeCore.nativeDeleteFile(oldPath)
+            if (activeTreeUriStr.isNotEmpty()) {
+                syncSingleFileToSaf(newPath, content)
+                deletePathFromSaf(oldPath)
+            }
             val idx = openTabs.indexOf(oldPath)
             if (idx != -1) openTabs[idx] = newPath
             if (activePath == oldPath) activePath = newPath
@@ -1871,11 +1875,13 @@ class MainActivity : Activity(), LifecycleOwner {
                 if (NativeCore.nativeCreateFile(target)) {
                     NativeCore.nativeWriteFile(target, content)
                     NativeCore.nativeDeleteFile(fp)
+                    if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(target, content)
                     val ti = openTabs.indexOf(fp)
                     if (ti != -1) openTabs[ti] = target
                     if (activePath == fp) activePath = target
                 }
             }
+            if (activeTreeUriStr.isNotEmpty()) deletePathFromSaf(oldPath)
         }
         persistAllFilesToSavedProject()
         renderTabs()
@@ -1885,6 +1891,7 @@ class MainActivity : Activity(), LifecycleOwner {
     private fun deleteTreeItem(path: String, isFolder: Boolean) {
         if (!isFolder) {
             NativeCore.nativeDeleteFile(path)
+            if (activeTreeUriStr.isNotEmpty()) deletePathFromSaf(path)
             dirtyPaths.remove(path)
             if (openTabs.size > 1 && openTabs.contains(path)) {
                 closeTab(path)
@@ -1904,6 +1911,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 dirtyPaths.remove(fp)
                 openTabs.remove(fp)
             }
+            if (activeTreeUriStr.isNotEmpty()) deletePathFromSaf(path)
             if (openTabs.isEmpty()) {
                 val fallback = NativeCore.nativeGetFileList().lines().firstOrNull { it.isNotBlank() }
                 if (fallback != null) {
@@ -2977,7 +2985,10 @@ class MainActivity : Activity(), LifecycleOwner {
                     val path = args.optString("path", "").trim().trimStart('/')
                     if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
                     val ok = NativeCore.nativeDeleteFile(path)
-                    if (ok) persistAllFilesToSavedProject()
+                    if (ok) {
+                        if (activeTreeUriStr.isNotEmpty()) deletePathFromSaf(path)
+                        persistAllFilesToSavedProject()
+                    }
                     uiHandler.post {
                         dirtyPaths.remove(path)
                         openTabs.remove(path)
@@ -3918,6 +3929,48 @@ class MainActivity : Activity(), LifecycleOwner {
                 contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
                     out.write(content.toByteArray(Charsets.UTF_8))
                 }
+            } catch (_: Exception) {}
+        }.start()
+    }
+
+    private fun deletePathFromSaf(relPath: String) {
+        val treeUriStr = activeTreeUriStr
+        if (treeUriStr.isEmpty()) return
+        val clean = relPath.trim().trim('/')
+        if (clean.isEmpty()) return
+        Thread {
+            try {
+                val treeUri = Uri.parse(treeUriStr)
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                var parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val parts = clean.split('/').filter { it.isNotBlank() }
+                if (parts.isEmpty()) return@Thread
+
+                fun findChild(parentUri: Uri, name: String): Uri? {
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                        treeUri,
+                        DocumentsContract.getDocumentId(parentUri)
+                    )
+                    contentResolver.query(
+                        childrenUri,
+                        arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                        null, null, null
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            if (c.getString(1) == name) {
+                                return DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0))
+                            }
+                        }
+                    }
+                    return null
+                }
+
+                for (i in 0 until parts.size - 1) {
+                    val nextUri = findChild(parentDocUri, parts[i]) ?: return@Thread
+                    parentDocUri = nextUri
+                }
+                val targetUri = findChild(parentDocUri, parts.last()) ?: return@Thread
+                DocumentsContract.deleteDocument(contentResolver, targetUri)
             } catch (_: Exception) {}
         }.start()
     }
