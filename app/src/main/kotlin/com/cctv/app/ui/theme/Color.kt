@@ -2,20 +2,17 @@ package com.cctv.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Industrial-minimalist dark matte obsidian palette (no neon / no gradients)
-val Obsidian = Color(0xFF0A0B0D)
-val Graphite = Color(0xFF14161A)
-val SlatePanel = Color(0xFF1B1E24)
-val HairlineBorder = Color(0xFF262A31)
-val HairlineActive = Color(0xFF3E4552)
+// Clean Light Mode floating UI palette
+val CanvasLight = Color(0xFFF3F4F6)
+val ViewportLight = Color(0xFFE8EAEE)
+val FloatingWhite = Color(0xEBFFFFFF)
+val FloatingSolid = Color(0xFFFFFFFF)
+val HairlineLight = Color(0x14000000)
 
-val TextPrimary = Color(0xFFE6E9EE)
-val TextSecondary = Color(0xFF8A929E)
-val TextMuted = Color(0xFF565E6B)
+val InkPrimary = Color(0xFF111318)
+val InkSecondary = Color(0xFF5F6672)
+val InkMuted = Color(0xFF9198A4)
 
-val SignalRed = Color(0xFFD9383A)
-val SignalRedDim = Color(0xFF3A1819)
-val SignalGreen = Color(0xFF2FA86E)
-val SignalGreenDim = Color(0xFF142B20)
-val SignalAmber = Color(0xFFD49A3A)
-val SignalAmberDim = Color(0xFF2E2312)
+val LiveRed = Color(0xFFDC2626)
+val ReadyGreen = Color(0xFF16A34A)
+val DimBlack = Color(0xFF000000)
