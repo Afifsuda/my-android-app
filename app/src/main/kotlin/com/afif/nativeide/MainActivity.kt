@@ -276,6 +276,12 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     override fun onPause() {
+        try {
+            if (::editorScreen.isInitialized && editorScreen.visibility == View.VISIBLE && activeProjectId.isNotEmpty()) {
+                saveCurrentFile(silent = true)
+                persistAllFilesToSavedProject()
+            }
+        } catch (_: Exception) {}
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         super.onPause()
     }
@@ -416,7 +422,7 @@ class MainActivity : Activity(), LifecycleOwner {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PROJECTS, arr.toString())
-            .apply()
+            .commit()
     }
 
     private fun formatShortDate(ts: Long): String {
