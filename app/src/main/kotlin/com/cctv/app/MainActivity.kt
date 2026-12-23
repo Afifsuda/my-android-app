@@ -3,15 +3,14 @@ package com.cctv.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,9 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,766 +37,315 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
-import com.cctv.app.ui.theme.BgObsidian
-import com.cctv.app.ui.theme.BorderHairline
 import com.cctv.app.ui.theme.CctvTheme
+import com.cctv.app.ui.theme.Graphite
+import com.cctv.app.ui.theme.HairlineActive
+import com.cctv.app.ui.theme.HairlineBorder
+import com.cctv.app.ui.theme.Obsidian
 import com.cctv.app.ui.theme.SignalAmber
-import com.cctv.app.ui.theme.SignalLive
-import com.cctv.app.ui.theme.SignalOnline
-import com.cctv.app.ui.theme.SurfaceElevated
-import com.cctv.app.ui.theme.SurfacePanel
+import com.cctv.app.ui.theme.SignalAmberDim
+import com.cctv.app.ui.theme.SignalGreen
+import com.cctv.app.ui.theme.SignalGreenDim
+import com.cctv.app.ui.theme.SignalRed
+import com.cctv.app.ui.theme.SignalRedDim
+import com.cctv.app.ui.theme.SlatePanel
 import com.cctv.app.ui.theme.TextMuted
 import com.cctv.app.ui.theme.TextPrimary
+import com.cctv.app.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class AppRole {
-    SELECT,
-    CAMERA,
-    MONITOR
-}
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        @Suppress("DEPRECATION")
-        window.statusBarColor = BgObsidian.toArgb()
-        @Suppress("DEPRECATION")
-        window.navigationBarColor = BgObsidian.toArgb()
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
-
+        enableEdgeToEdge()
         setContent {
             CctvTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = BgObsidian
-                ) {
-                    CctvRootApp()
+                Surface(modifier = Modifier.fillMaxSize(), color = Obsidian) {
+                    CctvApp()
                 }
             }
         }
     }
 }
 
-@Composable
-private fun rememberClockText(): String {
-    val formatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-    var now by remember { mutableStateOf(formatter.format(Date())) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = formatter.format(Date())
-            delay(1000L)
-        }
-    }
-    return now
-}
+private enum class AppRole { SELECT, CAMERA_TX, MONITOR_RX }
+
+private data class CameraFeed(
+    val id: String,
+    val label: String,
+    val online: Boolean,
+    val fps: String,
+    val bitrate: String
+)
+
+private val DefaultFeeds = listOf(
+    CameraFeed("CAM-01", "DEPAN", true, "24 FPS", "1.4 Mbps"),
+    CameraFeed("CAM-02", "RUANG TAMU", true, "20 FPS", "980 Kbps"),
+    CameraFeed("CAM-03", "GARASI", false, "-- FPS", "OFFLINE"),
+    CameraFeed("CAM-04", "BELAKANG", true, "15 FPS", "720 Kbps")
+)
 
 @Composable
-private fun formatElapsed(seconds: Int): String {
-    val m = seconds / 60
-    val s = seconds % 60
-    return String.format(Locale.US, "%02d:%02d", m, s)
-}
-
-@Composable
-private fun CctvRootApp() {
+private fun CctvApp() {
     var role by remember { mutableStateOf(AppRole.SELECT) }
-    var channelCode by remember { mutableStateOf("CAM-01") }
+    var channelCode by remember { mutableStateOf("UNIT-01") }
 
-    AnimatedContent(
-        targetState = role,
-        transitionSpec = { fadeIn() togetherWith fadeOut() },
-        label = "role_transition"
-    ) { target ->
-        when (target) {
-            AppRole.SELECT -> RoleSelectScreen(
-                channelCode = channelCode,
-                onChannelChange = { next -> channelCode = next.uppercase().take(12) },
-                onPickCamera = { role = AppRole.CAMERA },
-                onPickMonitor = { role = AppRole.MONITOR }
-            )
-
-            AppRole.CAMERA -> CameraNodeScreen(
-                channelCode = channelCode.ifBlank { "CAM-01" },
-                onBack = { role = AppRole.SELECT }
-            )
-
-            AppRole.MONITOR -> MonitorScreen(
-                initialChannel = channelCode.ifBlank { "CAM-01" },
-                onBack = { role = AppRole.SELECT }
-            )
-        }
+    when (role) {
+        AppRole.SELECT -> RoleSelectScreen(
+            channelCode = channelCode,
+            onChannelCodeChange = { next ->
+                channelCode = next.uppercase(Locale.US).filter { it.isLetterOrDigit() || it == '-' }.take(12)
+            },
+            onSelectCamera = { role = AppRole.CAMERA_TX },
+            onSelectMonitor = { role = AppRole.MONITOR_RX }
+        )
+        AppRole.CAMERA_TX -> CameraNodeScreen(channelCode.ifBlank { "UNIT-01" }) { role = AppRole.SELECT }
+        AppRole.MONITOR_RX -> MonitorScreen(channelCode.ifBlank { "UNIT-01" }) { role = AppRole.SELECT }
     }
 }
-
-// ==================== 1. ROLE SELECTOR ====================
 
 @Composable
 private fun RoleSelectScreen(
     channelCode: String,
-    onChannelChange: (String) -> Unit,
-    onPickCamera: () -> Unit,
-    onPickMonitor: () -> Unit
+    onChannelCodeChange: (String) -> Unit,
+    onSelectCamera: () -> Unit,
+    onSelectMonitor: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgObsidian)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
+            .background(Obsidian)
+            .safeDrawingPadding()
+            .padding(horizontal = 20.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Header
         Column {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(SignalLive)
-                )
-                Text(
-                    text = "CCTV",
-                    color = TextPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 2.5.sp
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(SignalGreen))
+                    Spacer(Modifier.width(8.dp))
+                    Text("NODE CCTV", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
+                }
+                Text("LOKAL / READY", color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Pilih peran perangkat ini untuk mulai.",
-                color = TextMuted,
-                fontSize = 13.5.sp
-            )
-        }
 
-        // Main role choices + channel input
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            RoleRowCard(
-                title = "Kamera",
-                subtitle = "Gunakan lensa HP sebagai pengirim siaran",
-                tag = "TX",
-                accent = SignalLive,
-                icon = { CameraLensIcon(color = TextPrimary, size = 24.dp) },
-                onClick = onPickCamera
-            )
+            Spacer(Modifier.height(28.dp))
+            Text("Pilih peran perangkat", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp)
+            Spacer(Modifier.height(6.dp))
+            Text("Satu HP jadi pemancar kamera (TX), HP lain jadi layar pemantau (RX).", color = TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+            Spacer(Modifier.height(24.dp))
 
-            RoleRowCard(
-                title = "Pemantau",
-                subtitle = "Lihat siaran langsung dari perangkat lain",
-                tag = "RX",
-                accent = SignalOnline,
-                icon = { MonitorIcon(color = TextPrimary, size = 24.dp) },
-                onClick = onPickMonitor
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Channel / Room code input
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(SurfacePanel)
-                    .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Graphite)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(8.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                Text(
-                    text = "KODE KANAL",
-                    color = TextMuted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.2.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                BasicTextField(
-                    value = channelCode,
-                    onValueChange = onChannelChange,
-                    singleLine = true,
-                    cursorBrush = SolidColor(TextPrimary),
-                    textStyle = TextStyle(
-                        color = TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        letterSpacing = 1.sp
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Text("KODE KANAL", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    BasicTextField(
+                        value = channelCode,
+                        onValueChange = onChannelCodeChange,
+                        singleLine = true,
+                        cursorBrush = SolidColor(SignalGreen),
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, letterSpacing = 2.sp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("SINKRON", color = SignalGreen, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                }
             }
+
+            Spacer(Modifier.height(20.dp))
+            RoleOptionCard("TX", SignalRed, SignalRedDim, "Kamera (Pengirim)", "Tampilan lensa, lampu kilat, kunci layar gelap hemat daya.", { CameraLensIcon(TextPrimary, Modifier.size(22.dp)) }, onSelectCamera)
+            Spacer(Modifier.height(12.dp))
+            RoleOptionCard("RX", SignalGreen, SignalGreenDim, "Pemantau (Penerima)", "Pantau 1 kanal penuh atau kisi 2x2 dengan kontrol rekam cepat.", { MonitorGridIcon(TextPrimary, Modifier.size(22.dp)) }, onSelectMonitor)
         }
 
-        // Footer
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp)
+                .border(1.dp, HairlineBorder, RoundedCornerShape(6.dp))
+                .background(Graphite, RoundedCornerShape(6.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "LOKAL / WEBRTC READY",
-                color = TextMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 0.8.sp
-            )
-            Text(
-                text = "v1.0",
-                color = TextMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
+            Text("MODE UI PROTOTYPE", color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 0.8.sp)
+            Text("SIAP HUBUNGKAN CAMERAX", color = TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 0.6.sp)
         }
     }
 }
 
 @Composable
-private fun RoleRowCard(
+private fun RoleOptionCard(
+    tag: String,
+    tagColor: Color,
+    tagBg: Color,
     title: String,
     subtitle: String,
-    tag: String,
-    accent: Color,
     icon: @Composable () -> Unit,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(SurfacePanel)
-            .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(Graphite)
+            .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 18.dp),
+            .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(46.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(SurfaceElevated)
-                .border(1.dp, BorderHairline, RoundedCornerShape(11.dp)),
+                .clip(RoundedCornerShape(8.dp))
+                .background(SlatePanel)
+                .border(1.dp, HairlineActive, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center
-        ) {
-            icon()
-        }
-        Spacer(modifier = Modifier.width(14.dp))
+        ) { icon() }
+        Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = title,
-                    color = TextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = tag,
-                        color = accent,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(tagBg).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    Text(tag, color = tagColor, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                 }
             }
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = subtitle,
-                color = TextMuted,
-                fontSize = 12.5.sp
-            )
+            Spacer(Modifier.height(4.dp))
+            Text(subtitle, color = TextSecondary, fontSize = 12.sp, lineHeight = 17.sp)
         }
-        ChevronRightIcon(color = TextMuted, size = 16.dp)
+        Spacer(Modifier.width(8.dp))
+        ChevronRightIcon(TextMuted, Modifier.size(16.dp))
     }
 }
 
-// ==================== 2. SUDUT PANDANG KAMERA ====================
-
 @Composable
-private fun CameraNodeScreen(
-    channelCode: String,
-    onBack: () -> Unit
-) {
-    val clock = rememberClockText()
+private fun CameraNodeScreen(channelCode: String, onBack: () -> Unit) {
     var isLive by remember { mutableStateOf(false) }
+    var elapsedSec by remember { mutableIntStateOf(0) }
     var useFrontLens by remember { mutableStateOf(false) }
     var torchOn by remember { mutableStateOf(false) }
     var micMuted by remember { mutableStateOf(false) }
-    var blackout by remember { mutableStateOf(false) }
-    var elapsedSec by remember { mutableIntStateOf(0) }
+    var stealthBlackout by remember { mutableStateOf(false) }
+    val clockText = rememberClockText()
 
     LaunchedEffect(isLive) {
-        if (!isLive) {
-            elapsedSec = 0
-        } else {
-            while (true) {
-                delay(1000L)
-                elapsedSec++
-            }
-        }
+        if (!isLive) elapsedSec = 0 else while (true) { delay(1000L); elapsedSec += 1 }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF060708))
-    ) {
-        // Viewfinder frame placeholder (siap ditempel CameraX PreviewView)
-        ViewfinderFrame(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 86.dp),
-            isActive = isLive,
-            centerLabel = if (useFrontLens) "LENSA DEPAN · PREVIEW" else "LENSA BELAKANG · PREVIEW",
-            centerSub = if (isLive) "MENGIRIM SINYAL KE $channelCode" else "SIAP SIARAN"
-        )
-
-        // Top HUD
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-                .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconPillButton(onClick = onBack) {
-                    BackIcon(color = TextPrimary, size = 16.dp)
-                }
-                StatusBadge(
-                    label = if (isLive) "LIVE ${formatElapsed(elapsedSec)}" else "STANDBY",
-                    dotColor = if (isLive) SignalLive else SignalAmber
-                )
-            }
-
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = channelCode,
-                    color = TextPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.8.sp
-                )
-                Text(
-                    text = clock,
-                    color = TextMuted,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-        }
-
-        // Bottom control dock
+    Box(modifier = Modifier.fillMaxSize().background(Obsidian)) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "1080P · 30 FPS · ${if (micMuted) "MIC OFF" else "MIC ON"}${if (torchOn) " · LAMPU" else ""}",
-                color = TextMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 0.6.sp
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SurfacePanel)
-                    .border(1.dp, BorderHairline, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DockAction(
-                    label = if (useFrontLens) "Depan" else "Belakang",
-                    active = useFrontLens,
-                    onClick = { useFrontLens = !useFrontLens }
-                ) {
-                    FlipIcon(color = if (useFrontLens) BgObsidian else TextPrimary, size = 18.dp)
-                }
-
-                DockAction(
-                    label = "Lampu",
-                    active = torchOn,
-                    onClick = { torchOn = !torchOn }
-                ) {
-                    FlashIcon(color = if (torchOn) BgObsidian else TextPrimary, size = 18.dp)
-                }
-
-                // Primary Broadcast Shutter
-                Box(
-                    modifier = Modifier
-                        .size(62.dp)
-                        .clip(CircleShape)
-                        .border(2.dp, if (isLive) SignalLive else TextPrimary, CircleShape)
-                        .clickable { isLive = !isLive }
-                        .padding(6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isLive) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(SignalLive)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(CircleShape)
-                                .background(SignalLive)
-                        )
-                    }
-                }
-
-                DockAction(
-                    label = if (micMuted) "Bisu" else "Mic",
-                    active = micMuted,
-                    onClick = { micMuted = !micMuted }
-                ) {
-                    MicIcon(
-                        color = if (micMuted) BgObsidian else TextPrimary,
-                        muted = micMuted,
-                        size = 18.dp
-                    )
-                }
-
-                DockAction(
-                    label = "Gelap",
-                    active = blackout,
-                    onClick = { blackout = true }
-                ) {
-                    MoonIcon(color = TextPrimary, size = 18.dp)
-                }
-            }
-        }
-
-        // Blackout stealth overlay
-        if (blackout) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() }
-                    ) { blackout = false },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isLive) "● $channelCode · KETUK UNTUK BUKA" else "KETUK UNTUK BUKA",
-                    color = Color(0xFF2B2F36),
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 1.sp
-                )
-            }
-        }
-    }
-}
-
-// ==================== 3. SUDUT PANDANG PEMANTAU ====================
-
-@Composable
-private fun MonitorScreen(
-    initialChannel: String,
-    onBack: () -> Unit
-) {
-    val clock = rememberClockText()
-    val channels = remember(initialChannel) {
-        val defaults = listOf("CAM-01", "CAM-02", "CAM-03", "CAM-04")
-        if (defaults.contains(initialChannel)) defaults else listOf(initialChannel, "CAM-02", "CAM-03", "CAM-04")
-    }
-    var selectedChannel by remember { mutableStateOf(channels.first()) }
-    var isGridMode by remember { mutableStateOf(false) }
-    var audioMuted by remember { mutableStateOf(true) }
-    var isRecording by remember { mutableStateOf(false) }
-    var snapshotFlash by remember { mutableStateOf(false) }
-    var recSeconds by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(isRecording) {
-        if (!isRecording) {
-            recSeconds = 0
-        } else {
-            while (true) {
-                delay(1000L)
-                recSeconds++
-            }
-        }
-    }
-
-    LaunchedEffect(snapshotFlash) {
-        if (snapshotFlash) {
-            delay(350L)
-            snapshotFlash = false
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BgObsidian)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconPillButton(onClick = onBack) {
-                        BackIcon(color = TextPrimary, size = 16.dp)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    HardwareIconButton(onClick = onBack, active = false) { BackArrowIcon(TextPrimary, Modifier.size(16.dp)) }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("TX / $channelCode", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                        Text(if (useFrontLens) "LENSA DEPAN" else "LENSA BELAKANG", color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     }
-                    StatusBadge(
-                        label = if (isRecording) "REC ${formatElapsed(recSeconds)}" else "ONLINE",
-                        dotColor = if (isRecording) SignalLive else SignalOnline
-                    )
                 }
-
-                Text(
-                    text = clock,
-                    color = TextMuted,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
+                StatusPill(
+                    text = if (isLive) "LIVE  ${formatTimer(elapsedSec)}" else "STANDBY",
+                    dotColor = if (isLive) SignalRed else SignalAmber,
+                    bgColor = if (isLive) SignalRedDim else SignalAmberDim,
+                    textColor = if (isLive) SignalRed else SignalAmber
                 )
             }
 
-            // Channel selector strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                channels.forEach { cam ->
-                    val selected = cam == selectedChannel && !isGridMode
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) TextPrimary else SurfacePanel)
-                            .border(
-                                1.dp,
-                                if (selected) TextPrimary else BorderHairline,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .clickable {
-                                isGridMode = false
-                                selectedChannel = cam
-                            }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = cam,
-                            color = if (selected) BgObsidian else TextMuted,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-            }
+            Spacer(Modifier.height(12.dp))
 
-            // Feed area (Single or 2x2 Grid)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF060708))
+                    .border(1.dp, if (isLive) SignalRed.copy(alpha = 0.5f) else HairlineBorder, RoundedCornerShape(8.dp))
             ) {
-                if (isGridMode) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            MonitorTile(
-                                label = channels[0],
-                                online = true,
-                                modifier = Modifier.weight(1f).fillMaxSize(),
-                                onClick = {
-                                    selectedChannel = channels[0]
-                                    isGridMode = false
-                                }
-                            )
-                            MonitorTile(
-                                label = channels[1],
-                                online = false,
-                                modifier = Modifier.weight(1f).fillMaxSize(),
-                                onClick = {
-                                    selectedChannel = channels[1]
-                                    isGridMode = false
-                                }
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            MonitorTile(
-                                label = channels[2],
-                                online = false,
-                                modifier = Modifier.weight(1f).fillMaxSize(),
-                                onClick = {
-                                    selectedChannel = channels[2]
-                                    isGridMode = false
-                                }
-                            )
-                            MonitorTile(
-                                label = channels[3],
-                                online = false,
-                                modifier = Modifier.weight(1f).fillMaxSize(),
-                                onClick = {
-                                    selectedChannel = channels[3]
-                                    isGridMode = false
-                                }
-                            )
-                        }
-                    }
-                } else {
-                    ViewfinderFrame(
-                        modifier = Modifier.fillMaxSize(),
-                        isActive = true,
-                        centerLabel = selectedChannel,
-                        centerSub = "MENUNGGU STREAM DARI KAMERA",
-                        topLeftTag = "$selectedChannel · HD",
-                        topRightTag = if (audioMuted) "MUTE" else "AUDIO"
-                    )
+                ViewfinderReticle(Modifier.fillMaxSize(), if (isLive) SignalRed.copy(alpha = 0.7f) else TextMuted.copy(alpha = 0.6f))
+                Column(modifier = Modifier.align(Alignment.TopStart).padding(14.dp)) {
+                    Text("CAM-01", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Text(if (isLive) "1080P  24 FPS  1.4 Mbps" else "PRATINJAU SIAGA", color = TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 }
-
-                if (snapshotFlash) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.22f))
-                    )
+                Text(clockText, color = TextPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.TopEnd).padding(14.dp))
+                Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(if (isLive) "MENGIRIM SIARAN" else "VIEWFINDER KAMERA", color = TextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(if (torchOn) "LAMPU KILAT AKTIF" else "SLOT CAMERAX PREVIEW", color = if (torchOn) SignalAmber else TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 }
+                Text(if (micMuted) "MIC: BISU" else "MIC: AKTIF", color = if (micMuted) SignalAmber else TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.BottomStart).padding(14.dp))
+                Text("LAYAR GELAP ->", color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp))
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Bottom control bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(SurfacePanel)
-                    .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Graphite)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                DockAction(
-                    label = if (audioMuted) "Bisu" else "Suara",
-                    active = !audioMuted,
-                    onClick = { audioMuted = !audioMuted }
+                ControlButton("LENSA", useFrontLens, onClick = { useFrontLens = !useFrontLens }) { FlipLensIcon(if (useFrontLens) SignalGreen else TextPrimary, Modifier.size(18.dp)) }
+                ControlButton("LAMPU", torchOn, SignalAmber, onClick = { torchOn = !torchOn }) { TorchIcon(if (torchOn) SignalAmber else TextPrimary, Modifier.size(18.dp)) }
+                Box(
+                    modifier = Modifier.size(58.dp).clip(CircleShape).border(2.dp, if (isLive) SignalRed else HairlineActive, CircleShape).clickable { isLive = !isLive },
+                    contentAlignment = Alignment.Center
                 ) {
-                    SpeakerIcon(
-                        color = if (!audioMuted) BgObsidian else TextPrimary,
-                        muted = audioMuted,
-                        size = 18.dp
-                    )
+                    Box(modifier = Modifier.size(if (isLive) 22.dp else 44.dp).clip(if (isLive) RoundedCornerShape(5.dp) else CircleShape).background(if (isLive) SignalRed else TextPrimary))
                 }
+                ControlButton("MIC", micMuted, SignalAmber, onClick = { micMuted = !micMuted }) { MicIcon(if (micMuted) SignalAmber else TextPrimary, micMuted, Modifier.size(18.dp)) }
+                ControlButton("GELAP", stealthBlackout, onClick = { stealthBlackout = true }) { StealthEyeIcon(TextPrimary, Modifier.size(18.dp)) }
+            }
+        }
 
-                DockAction(
-                    label = "Simpan",
-                    active = snapshotFlash,
-                    onClick = { snapshotFlash = true }
-                ) {
-                    SnapshotIcon(
-                        color = if (snapshotFlash) BgObsidian else TextPrimary,
-                        size = 18.dp
-                    )
-                }
-
-                DockAction(
-                    label = if (isRecording) "Stop" else "Rekam",
-                    active = isRecording,
-                    activeBg = SignalLive,
-                    onClick = { isRecording = !isRecording }
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(if (isRecording) RoundedCornerShape(2.dp) else CircleShape)
-                            .background(if (isRecording) Color.White else SignalLive)
-                    )
-                }
-
-                DockAction(
-                    label = if (isGridMode) "Fokus" else "Grid",
-                    active = isGridMode,
-                    onClick = { isGridMode = !isGridMode }
-                ) {
-                    GridIcon(color = if (isGridMode) BgObsidian else TextPrimary, size = 18.dp)
+        if (stealthBlackout) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures(onDoubleTap = { stealthBlackout = false }) },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isLive) SignalRed.copy(alpha = 0.7f) else TextMuted.copy(alpha = 0.4f)))
+                    Spacer(Modifier.height(10.dp))
+                    Text(if (isLive) "TX AKTIF  ${formatTimer(elapsedSec)}" else "MODE HEMAT LAYAR", color = TextMuted.copy(alpha = 0.55f), fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Ketuk 2x untuk buka layar", color = TextMuted.copy(alpha = 0.4f), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 }
             }
         }
@@ -806,395 +353,326 @@ private fun MonitorScreen(
 }
 
 @Composable
-private fun MonitorTile(
-    label: String,
-    online: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(SurfacePanel)
-            .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.align(Alignment.TopStart),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (online) SignalOnline else TextMuted)
-            )
-            Text(
-                text = label,
-                color = if (online) TextPrimary else TextMuted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-        Text(
-            text = if (online) "SIAGA" else "OFFLINE",
-            color = TextMuted,
-            fontSize = 9.5.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.align(Alignment.Center)
-        )
-    }
-}
+private fun MonitorScreen(channelCode: String, onBack: () -> Unit) {
+    var gridMode by remember { mutableStateOf(false) }
+    var selectedFeedIndex by remember { mutableIntStateOf(0) }
+    var audioMuted by remember { mutableStateOf(true) }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordSec by remember { mutableIntStateOf(0) }
+    var snapshotFlash by remember { mutableStateOf(false) }
+    val clockText = rememberClockText()
 
-// ==================== SHARED COMPONENTS ====================
+    val flashAlpha by animateFloatAsState(if (snapshotFlash) 0.55f else 0f, tween(120), label = "snapshotFlash")
+    LaunchedEffect(snapshotFlash) { if (snapshotFlash) { delay(140L); snapshotFlash = false } }
+    LaunchedEffect(isRecording) { if (!isRecording) recordSec = 0 else while (true) { delay(1000L); recordSec += 1 } }
 
-@Composable
-private fun ViewfinderFrame(
-    modifier: Modifier = Modifier,
-    isActive: Boolean,
-    centerLabel: String,
-    centerSub: String,
-    topLeftTag: String? = null,
-    topRightTag: String? = null
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF0E1014))
-            .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
-    ) {
-        // Minimal corner L-brackets
-        Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-            val len = 18.dp.toPx()
-            val stroke = 1.5.dp.toPx()
-            val c = if (isActive) Color(0xFF3E4552) else Color(0xFF262A31)
+    val feeds = DefaultFeeds
+    val selectedFeed = feeds[selectedFeedIndex]
+    val onlineCount = feeds.count { it.online }
 
-            // Top-left
-            drawLine(c, Offset(0f, 0f), Offset(len, 0f), stroke)
-            drawLine(c, Offset(0f, 0f), Offset(0f, len), stroke)
-            // Top-right
-            drawLine(c, Offset(size.width, 0f), Offset(size.width - len, 0f), stroke)
-            drawLine(c, Offset(size.width, 0f), Offset(size.width, len), stroke)
-            // Bottom-left
-            drawLine(c, Offset(0f, size.height), Offset(len, size.height), stroke)
-            drawLine(c, Offset(0f, size.height), Offset(0f, size.height - len), stroke)
-            // Bottom-right
-            drawLine(c, Offset(size.width, size.height), Offset(size.width - len, size.height), stroke)
-            drawLine(c, Offset(size.width, size.height), Offset(size.width, size.height - len), stroke)
-
-            // Subtle center crosshair
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val cross = 8.dp.toPx()
-            drawLine(c.copy(alpha = 0.45f), Offset(cx - cross, cy), Offset(cx + cross, cy), 1.dp.toPx())
-            drawLine(c.copy(alpha = 0.45f), Offset(cx, cy - cross), Offset(cx, cy + cross), 1.dp.toPx())
-        }
-
-        if (topLeftTag != null) {
-            Text(
-                text = topLeftTag,
-                color = TextMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(horizontal = 24.dp, vertical = 20.dp)
-            )
-        }
-        if (topRightTag != null) {
-            Text(
-                text = topRightTag,
-                color = TextMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(horizontal = 24.dp, vertical = 20.dp)
-            )
-        }
-
+    Box(modifier = Modifier.fillMaxSize().background(Obsidian)) {
         Column(
-            modifier = Modifier.align(Alignment.Center).padding(top = 44.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = centerLabel,
-                color = TextPrimary.copy(alpha = 0.72f),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 1.sp
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = centerSub,
-                color = TextMuted,
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 0.6.sp
-            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    HardwareIconButton(onClick = onBack, active = false) { BackArrowIcon(TextPrimary, Modifier.size(16.dp)) }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("RX / $channelCode", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                        Text("$onlineCount/${feeds.size} KAMERA AKTIF", color = SignalGreen, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isRecording) {
+                        StatusPill("REC ${formatTimer(recordSec)}", SignalRed, SignalRedDim, SignalRed)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    HardwareIconButton(onClick = { gridMode = !gridMode }, active = gridMode) {
+                        if (gridMode) SingleFrameIcon(SignalGreen, Modifier.size(16.dp)) else MonitorGridIcon(TextPrimary, Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                feeds.forEachIndexed { idx, feed ->
+                    val isSelected = idx == selectedFeedIndex && !gridMode
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isSelected) SlatePanel else Graphite)
+                            .border(1.dp, if (isSelected) HairlineActive else HairlineBorder, RoundedCornerShape(6.dp))
+                            .clickable { selectedFeedIndex = idx; gridMode = false }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (feed.online) SignalGreen else TextMuted))
+                        Spacer(Modifier.width(5.dp))
+                        Text(feed.id.removePrefix("CAM-"), color = if (feed.online) TextPrimary else TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                if (gridMode) {
+                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MonitorViewport(feeds[0], clockText, true, Modifier.weight(1f).fillMaxSize().clickable { selectedFeedIndex = 0; gridMode = false })
+                            MonitorViewport(feeds[1], clockText, true, Modifier.weight(1f).fillMaxSize().clickable { selectedFeedIndex = 1; gridMode = false })
+                        }
+                        Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MonitorViewport(feeds[2], clockText, true, Modifier.weight(1f).fillMaxSize().clickable { selectedFeedIndex = 2; gridMode = false })
+                            MonitorViewport(feeds[3], clockText, true, Modifier.weight(1f).fillMaxSize().clickable { selectedFeedIndex = 3; gridMode = false })
+                        }
+                    }
+                } else {
+                    MonitorViewport(selectedFeed, clockText, false, Modifier.fillMaxSize())
+                }
+                if (flashAlpha > 0f) {
+                    Box(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).alpha(flashAlpha).background(Color.White))
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Graphite)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ControlButton(if (audioMuted) "BISU" else "SUARA", !audioMuted, onClick = { audioMuted = !audioMuted }) { SpeakerIcon(if (audioMuted) TextSecondary else SignalGreen, audioMuted, Modifier.size(18.dp)) }
+                ControlButton("FOTO", false, onClick = { snapshotFlash = true }) { SnapshotIcon(TextPrimary, Modifier.size(18.dp)) }
+                ControlButton(if (isRecording) "STOP" else "REKAM", isRecording, SignalRed, onClick = { isRecording = !isRecording }) {
+                    Box(modifier = Modifier.size(18.dp).clip(CircleShape).border(1.6.dp, if (isRecording) SignalRed else TextPrimary, CircleShape), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.size(if (isRecording) 8.dp else 10.dp).clip(if (isRecording) RoundedCornerShape(2.dp) else CircleShape).background(SignalRed))
+                    }
+                }
+                ControlButton(if (gridMode) "1 LAYAR" else "KISI 2x2", gridMode, onClick = { gridMode = !gridMode }) {
+                    if (gridMode) SingleFrameIcon(SignalGreen, Modifier.size(18.dp)) else MonitorGridIcon(TextPrimary, Modifier.size(18.dp))
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun StatusBadge(label: String, dotColor: Color) {
+private fun MonitorViewport(feed: CameraFeed, clockText: String, compact: Boolean, modifier: Modifier = Modifier) {
+    val borderColor = if (feed.online) HairlineBorder else SignalRed.copy(alpha = 0.25f)
+    Box(modifier = modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFF060708)).border(1.dp, borderColor, RoundedCornerShape(8.dp))) {
+        if (feed.online) ViewfinderReticle(Modifier.fillMaxSize(), TextMuted.copy(alpha = 0.4f), if (compact) 12.dp else 20.dp)
+        Row(modifier = Modifier.align(Alignment.TopStart).padding(if (compact) 8.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.size(if (compact) 5.dp else 6.dp).clip(CircleShape).background(if (feed.online) SignalGreen else SignalRed))
+            Spacer(Modifier.width(5.dp))
+            Text(if (compact) feed.id else "${feed.id}  ${feed.label}", color = if (feed.online) TextPrimary else TextMuted, fontSize = if (compact) 10.sp else 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+        }
+        if (!compact) Text(clockText, color = TextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp))
+        Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(if (feed.online) "SINYAL TERHUBUNG" else "TIDAK ADA SINYAL", color = if (feed.online) TextSecondary else SignalRed.copy(alpha = 0.75f), fontSize = if (compact) 9.sp else 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+            if (!compact) {
+                Spacer(Modifier.height(4.dp))
+                Text(if (feed.online) "Ketuk kisi 2x2 untuk lihat semua kamera" else "Periksa daya & kode kanal perangkat TX", color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            }
+        }
+        Row(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(if (compact) 8.dp else 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(feed.fps, color = TextMuted, fontSize = if (compact) 9.sp else 10.sp, fontFamily = FontFamily.Monospace)
+            Text(feed.bitrate, color = if (feed.online) TextSecondary else TextMuted, fontSize = if (compact) 9.sp else 10.sp, fontFamily = FontFamily.Monospace)
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, dotColor: Color, bgColor: Color, textColor: Color) {
     Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(SurfacePanel)
-            .border(1.dp, BorderHairline, RoundedCornerShape(999.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(bgColor).border(1.dp, dotColor.copy(alpha = 0.35f), RoundedCornerShape(6.dp)).padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
-        Text(
-            text = label,
-            color = TextPrimary,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace,
-            letterSpacing = 0.6.sp
-        )
+        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = textColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 0.8.sp)
     }
 }
 
 @Composable
-private fun IconPillButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun HardwareIconButton(onClick: () -> Unit, active: Boolean, content: @Composable () -> Unit) {
     Box(
-        modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(SurfacePanel)
-            .border(1.dp, BorderHairline, CircleShape)
-            .clickable(onClick = onClick),
+        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(if (active) SlatePanel else Graphite).border(1.dp, if (active) SignalGreen.copy(alpha = 0.5f) else HairlineBorder, RoundedCornerShape(8.dp)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
-    ) {
-        content()
+    ) { content() }
+}
+
+@Composable
+private fun ControlButton(label: String, active: Boolean, activeColor: Color = SignalGreen, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    Column(modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        icon()
+        Spacer(Modifier.height(5.dp))
+        Text(label, color = if (active) activeColor else TextSecondary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, letterSpacing = 0.7.sp)
     }
 }
 
 @Composable
-private fun DockAction(
-    label: String,
-    active: Boolean = false,
-    activeBg: Color = TextPrimary,
-    onClick: () -> Unit,
-    icon: @Composable () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(if (active) activeBg else SurfaceElevated)
-                .border(1.dp, if (active) activeBg else BorderHairline, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            icon()
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            color = if (active) TextPrimary else TextMuted,
-            fontSize = 10.sp
-        )
-    }
-}
-
-// ==================== CRISP GEOMETRIC VECTOR ICONS ====================
-
-@Composable
-private fun CameraLensIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(size.toPx() * 0.08f, size.toPx() * 0.24f),
-            size = Size(size.toPx() * 0.62f, size.toPx() * 0.52f),
-            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-            style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        val p = Path().apply {
-            moveTo(size.toPx() * 0.70f, size.toPx() * 0.42f)
-            lineTo(size.toPx() * 0.92f, size.toPx() * 0.30f)
-            lineTo(size.toPx() * 0.92f, size.toPx() * 0.70f)
-            lineTo(size.toPx() * 0.70f, size.toPx() * 0.58f)
-        }
-        drawPath(p, color = color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+private fun ViewfinderReticle(modifier: Modifier = Modifier, accent: Color, bracketLength: Dp = 20.dp) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.6.dp.toPx()
+        val pad = 16.dp.toPx()
+        val len = bracketLength.toPx()
+        val w = size.width
+        val h = size.height
+        drawLine(accent, Offset(pad, pad), Offset(pad + len, pad), stroke)
+        drawLine(accent, Offset(pad, pad), Offset(pad, pad + len), stroke)
+        drawLine(accent, Offset(w - pad, pad), Offset(w - pad - len, pad), stroke)
+        drawLine(accent, Offset(w - pad, pad), Offset(w - pad, pad + len), stroke)
+        drawLine(accent, Offset(pad, h - pad), Offset(pad + len, h - pad), stroke)
+        drawLine(accent, Offset(pad, h - pad), Offset(pad, h - pad - len), stroke)
+        drawLine(accent, Offset(w - pad, h - pad), Offset(w - pad - len, h - pad), stroke)
+        drawLine(accent, Offset(w - pad, h - pad), Offset(w - pad, h - pad - len), stroke)
+        val cx = w / 2f
+        val cy = h / 2f
+        val ch = 6.dp.toPx()
+        val chColor = accent.copy(alpha = accent.alpha * 0.45f)
+        drawLine(chColor, Offset(cx - ch, cy), Offset(cx + ch, cy), 1.dp.toPx())
+        drawLine(chColor, Offset(cx, cy - ch), Offset(cx, cy + ch), 1.dp.toPx())
     }
 }
 
 @Composable
-private fun MonitorIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        val s = size.toPx()
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(s * 0.10f, s * 0.18f),
-            size = Size(s * 0.80f, s * 0.54f),
-            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-            style = Stroke(sw)
-        )
-        drawLine(color, Offset(s * 0.50f, s * 0.72f), Offset(s * 0.50f, s * 0.84f), sw, StrokeCap.Round)
-        drawLine(color, Offset(s * 0.32f, s * 0.84f), Offset(s * 0.68f, s * 0.84f), sw, StrokeCap.Round)
+private fun CameraLensIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.8.dp.toPx()
+        drawRoundRect(color, Offset(size.width * 0.1f, size.height * 0.24f), Size(size.width * 0.8f, size.height * 0.56f), CornerRadius(3.dp.toPx()), style = Stroke(s))
+        drawCircle(color, size.minDimension * 0.17f, Offset(size.width * 0.5f, size.height * 0.52f), style = Stroke(s))
+        drawLine(color, Offset(size.width * 0.34f, size.height * 0.24f), Offset(size.width * 0.42f, size.height * 0.15f), s, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.42f, size.height * 0.15f), Offset(size.width * 0.58f, size.height * 0.15f), s, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.58f, size.height * 0.15f), Offset(size.width * 0.66f, size.height * 0.24f), s, StrokeCap.Round)
     }
 }
 
 @Composable
-private fun BackIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.8.dp.toPx()
-        val s = size.toPx()
-        val p = Path().apply {
-            moveTo(s * 0.65f, s * 0.20f)
-            lineTo(s * 0.35f, s * 0.50f)
-            lineTo(s * 0.65f, s * 0.80f)
-        }
-        drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+private fun MonitorGridIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.6.dp.toPx()
+        val gap = size.width * 0.12f
+        val cell = (size.width - gap) / 2f
+        val r = CornerRadius(2.dp.toPx())
+        drawRoundRect(color, Offset(0f, 0f), Size(cell, cell), r, style = Stroke(s))
+        drawRoundRect(color, Offset(cell + gap, 0f), Size(cell, cell), r, style = Stroke(s))
+        drawRoundRect(color, Offset(0f, cell + gap), Size(cell, cell), r, style = Stroke(s))
+        drawRoundRect(color, Offset(cell + gap, cell + gap), Size(cell, cell), r, style = Stroke(s))
     }
 }
 
 @Composable
-private fun ChevronRightIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        val s = size.toPx()
-        val p = Path().apply {
-            moveTo(s * 0.35f, s * 0.20f)
-            lineTo(s * 0.65f, s * 0.50f)
-            lineTo(s * 0.35f, s * 0.80f)
-        }
-        drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+private fun SingleFrameIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.6.dp.toPx()
+        drawRoundRect(color, Offset(1.dp.toPx(), 2.dp.toPx()), Size(size.width - 2.dp.toPx(), size.height - 4.dp.toPx()), CornerRadius(2.5.dp.toPx()), style = Stroke(s))
     }
 }
 
 @Composable
-private fun FlipIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        val s = size.toPx()
-        drawCircle(color, radius = s * 0.34f, style = Stroke(sw))
-        drawLine(color, Offset(s * 0.50f, s * 0.16f), Offset(s * 0.50f, s * 0.34f), sw, StrokeCap.Round)
-        drawLine(color, Offset(s * 0.50f, s * 0.66f), Offset(s * 0.50f, s * 0.84f), sw, StrokeCap.Round)
+private fun BackArrowIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.8.dp.toPx()
+        drawLine(color, Offset(size.width * 0.65f, size.height * 0.2f), Offset(size.width * 0.3f, size.height * 0.5f), s, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.3f, size.height * 0.5f), Offset(size.width * 0.65f, size.height * 0.8f), s, StrokeCap.Round)
     }
 }
 
 @Composable
-private fun FlashIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val s = size.toPx()
-        val p = Path().apply {
-            moveTo(s * 0.58f, s * 0.10f)
-            lineTo(s * 0.26f, s * 0.54f)
-            lineTo(s * 0.50f, s * 0.54f)
-            lineTo(s * 0.42f, s * 0.90f)
-            lineTo(s * 0.74f, s * 0.46f)
-            lineTo(s * 0.50f, s * 0.46f)
-            close()
-        }
-        drawPath(p, color, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+private fun ChevronRightIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.8.dp.toPx()
+        drawLine(color, Offset(size.width * 0.35f, size.height * 0.2f), Offset(size.width * 0.7f, size.height * 0.5f), s, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.7f, size.height * 0.5f), Offset(size.width * 0.35f, size.height * 0.8f), s, StrokeCap.Round)
     }
 }
 
 @Composable
-private fun MicIcon(color: Color, muted: Boolean, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        val s = size.toPx()
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(s * 0.36f, s * 0.14f),
-            size = Size(s * 0.28f, s * 0.42f),
-            cornerRadius = CornerRadius(s * 0.14f, s * 0.14f),
-            style = Stroke(sw)
-        )
-        drawLine(color, Offset(s * 0.50f, s * 0.68f), Offset(s * 0.50f, s * 0.86f), sw, StrokeCap.Round)
-        drawLine(color, Offset(s * 0.34f, s * 0.86f), Offset(s * 0.66f, s * 0.86f), sw, StrokeCap.Round)
+private fun FlipLensIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.7.dp.toPx()
+        drawArc(color, 200f, 140f, false, style = Stroke(s, cap = StrokeCap.Round))
+        drawArc(color, 20f, 140f, false, style = Stroke(s, cap = StrokeCap.Round))
+        drawCircle(color, 2.dp.toPx(), Offset(size.width / 2f, size.height / 2f))
+    }
+}
+
+@Composable
+private fun TorchIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.7.dp.toPx()
+        drawRoundRect(color, Offset(size.width * 0.34f, size.height * 0.42f), Size(size.width * 0.32f, size.height * 0.46f), CornerRadius(2.dp.toPx()), style = Stroke(s))
+        drawLine(color, Offset(size.width * 0.24f, size.height * 0.26f), Offset(size.width * 0.76f, size.height * 0.26f), s, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.5f, size.height * 0.08f), Offset(size.width * 0.5f, size.height * 0.16f), s, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun MicIcon(color: Color, muted: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.7.dp.toPx()
+        drawRoundRect(color, Offset(size.width * 0.34f, size.height * 0.12f), Size(size.width * 0.32f, size.height * 0.48f), CornerRadius(size.width * 0.16f), style = Stroke(s))
+        drawArc(color, 0f, 180f, false, Offset(size.width * 0.22f, size.height * 0.36f), Size(size.width * 0.56f, size.height * 0.38f), style = Stroke(s, cap = StrokeCap.Round))
+        drawLine(color, Offset(size.width * 0.5f, size.height * 0.74f), Offset(size.width * 0.5f, size.height * 0.9f), s, StrokeCap.Round)
+        if (muted) drawLine(color, Offset(size.width * 0.15f, size.height * 0.85f), Offset(size.width * 0.85f, size.height * 0.15f), s, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun StealthEyeIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.7.dp.toPx()
+        drawArc(color, 200f, 140f, false, Offset(size.width * 0.08f, size.height * 0.28f), Size(size.width * 0.84f, size.height * 0.54f), style = Stroke(s, cap = StrokeCap.Round))
+        drawArc(color, 20f, 140f, false, Offset(size.width * 0.08f, size.height * 0.18f), Size(size.width * 0.84f, size.height * 0.54f), style = Stroke(s, cap = StrokeCap.Round))
+        drawLine(color, Offset(size.width * 0.16f, size.height * 0.84f), Offset(size.width * 0.84f, size.height * 0.16f), s, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun SpeakerIcon(color: Color, muted: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.7.dp.toPx()
+        drawRect(color, Offset(size.width * 0.16f, size.height * 0.36f), Size(size.width * 0.22f, size.height * 0.28f), style = Stroke(s))
+        drawLine(color, Offset(size.width * 0.38f, size.height * 0.36f), Offset(size.width * 0.62f, size.height * 0.18f), s, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.62f, size.height * 0.18f), Offset(size.width * 0.62f, size.height * 0.82f), s, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.62f, size.height * 0.82f), Offset(size.width * 0.38f, size.height * 0.64f), s, StrokeCap.Round)
         if (muted) {
-            drawLine(color, Offset(s * 0.20f, s * 0.20f), Offset(s * 0.80f, s * 0.80f), sw, StrokeCap.Round)
-        }
-    }
-}
-
-@Composable
-private fun MoonIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        val s = size.toPx()
-        drawCircle(color, radius = s * 0.30f, style = Stroke(sw))
-        drawLine(color, Offset(s * 0.22f, s * 0.78f), Offset(s * 0.78f, s * 0.22f), sw, StrokeCap.Round)
-    }
-}
-
-@Composable
-private fun SpeakerIcon(color: Color, muted: Boolean, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        val s = size.toPx()
-        val p = Path().apply {
-            moveTo(s * 0.18f, s * 0.38f)
-            lineTo(s * 0.38f, s * 0.38f)
-            lineTo(s * 0.60f, s * 0.20f)
-            lineTo(s * 0.60f, s * 0.80f)
-            lineTo(s * 0.38f, s * 0.62f)
-            lineTo(s * 0.18f, s * 0.62f)
-            close()
-        }
-        drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        if (muted) {
-            drawLine(color, Offset(s * 0.70f, s * 0.38f), Offset(s * 0.90f, s * 0.62f), sw, StrokeCap.Round)
-            drawLine(color, Offset(s * 0.90f, s * 0.38f), Offset(s * 0.70f, s * 0.62f), sw, StrokeCap.Round)
+            drawLine(color, Offset(size.width * 0.72f, size.height * 0.36f), Offset(size.width * 0.92f, size.height * 0.64f), s, StrokeCap.Round)
+            drawLine(color, Offset(size.width * 0.92f, size.height * 0.36f), Offset(size.width * 0.72f, size.height * 0.64f), s, StrokeCap.Round)
         } else {
-            drawLine(color, Offset(s * 0.74f, s * 0.34f), Offset(s * 0.74f, s * 0.66f), sw, StrokeCap.Round)
-            drawLine(color, Offset(s * 0.86f, s * 0.24f), Offset(s * 0.86f, s * 0.76f), sw, StrokeCap.Round)
+            drawArc(color, -45f, 90f, false, Offset(size.width * 0.6f, size.height * 0.3f), Size(size.width * 0.28f, size.height * 0.4f), style = Stroke(s, cap = StrokeCap.Round))
         }
     }
 }
 
 @Composable
-private fun SnapshotIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        val s = size.toPx()
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(s * 0.12f, s * 0.24f),
-            size = Size(s * 0.76f, s * 0.54f),
-            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-            style = Stroke(sw)
-        )
-        drawCircle(color, radius = s * 0.14f, style = Stroke(sw))
+private fun SnapshotIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = 1.7.dp.toPx()
+        drawRoundRect(color, Offset(size.width * 0.1f, size.height * 0.22f), Size(size.width * 0.8f, size.height * 0.56f), CornerRadius(2.5.dp.toPx()), style = Stroke(s))
+        drawCircle(color, size.minDimension * 0.15f, Offset(size.width * 0.5f, size.height * 0.5f), style = Stroke(s))
     }
 }
 
 @Composable
-private fun GridIcon(color: Color, size: Dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.5.dp.toPx()
-        val s = size.toPx()
-        val box = s * 0.32f
-        val gap = s * 0.12f
-        val pad = (s - box * 2f - gap) / 2f
-        drawRect(color, Offset(pad, pad), Size(box, box), style = Stroke(sw))
-        drawRect(color, Offset(pad + box + gap, pad), Size(box, box), style = Stroke(sw))
-        drawRect(color, Offset(pad, pad + box + gap), Size(box, box), style = Stroke(sw))
-        drawRect(color, Offset(pad + box + gap, pad + box + gap), Size(box, box), style = Stroke(sw))
-    }
+private fun rememberClockText(): String {
+    var now by remember { mutableStateOf(currentClock()) }
+    LaunchedEffect(Unit) { while (true) { now = currentClock(); delay(1000L) } }
+    return now
 }
+
+private fun currentClock(): String = SimpleDateFormat("dd/MM  HH:mm:ss", Locale.US).format(Date())
+
+private fun formatTimer(totalSec: Int): String =
+    String.format(Locale.US, "%02d:%02d:%02d", totalSec / 3600, (totalSec % 3600) / 60, totalSec % 60)
