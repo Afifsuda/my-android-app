@@ -1,2 +1,3 @@
-# Add project specific ProGuard rules here.
+# Aturan ProGuard / R8 dasar untuk Release Build
 -keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
