@@ -4,22 +4,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 
-private val TacticalDarkColors = darkColorScheme(
+private val CctvDarkScheme = darkColorScheme(
     primary = TextPrimary,
-    onPrimary = BgObsidian,
-    secondary = TextMuted,
-    background = BgObsidian,
+    onPrimary = Obsidian,
+    secondary = SignalGreen,
+    onSecondary = Obsidian,
+    tertiary = SignalAmber,
+    background = Obsidian,
     onBackground = TextPrimary,
-    surface = SurfacePanel,
+    surface = Graphite,
     onSurface = TextPrimary,
-    outline = BorderHairline,
-    error = SignalLive
+    surfaceVariant = SlatePanel,
+    onSurfaceVariant = TextSecondary,
+    outline = HairlineBorder,
+    outlineVariant = HairlineActive,
+    error = SignalRed,
+    onError = TextPrimary
 )
 
 @Composable
 fun CctvTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = TacticalDarkColors,
+        colorScheme = CctvDarkScheme,
         content = content
     )
 }
