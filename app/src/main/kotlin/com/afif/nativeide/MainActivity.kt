@@ -2059,8 +2059,8 @@ class MainActivity : Activity(), LifecycleOwner {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             decorView.setPadding(0, 0, 0, 0)
             setDimAmount(0.24f)
-            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-            attributes = attributes.apply { y = dp(88) }
+            setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            attributes = attributes.apply { y = dp(104) }
             setLayout(dp(212), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()
@@ -3586,7 +3586,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 val repoCache = allCache.optJSONObject(repoKey) ?: JSONObject()
 
                 val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
-                var pushed = 0
+                val changedEntries = mutableListOf<Triple<String, String, String>>()
                 var skipped = 0
                 for (fp in files) {
                     val content = NativeCore.nativeReadFile(fp)
@@ -3596,36 +3596,75 @@ class MainActivity : Activity(), LifecycleOwner {
                         skipped++
                         continue
                     }
-                    var sha: String? = cachedObj?.optString("sha")?.ifBlank { null }
-                    if (sha == null) {
-                        try {
-                            val existing = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$fp?ref=$brEnc"))
-                            sha = existing.optString("sha").ifBlank { null }
-                        } catch (_: Exception) {}
-                    }
-                    val b64 = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-                    val payload = JSONObject().apply {
-                        put("message", "chore: sync $fp from NativeIDE")
-                        put("content", b64)
-                        put("branch", cfg.branch)
-                        if (sha != null) put("sha", sha)
-                    }
-                    val resp = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$fp", "PUT", payload.toString()))
-                    val newSha = resp.optJSONObject("content")?.optString("sha") ?: ""
-                    repoCache.put(fp, JSONObject().apply {
-                        put("hash", hash)
-                        put("sha", newSha)
-                    })
-                    pushed++
-                    val doneCount = pushed
-                    uiHandler.post { appendBuildLog("✓ Push ($doneCount): $fp") }
+                    changedEntries.add(Triple(fp, content, hash))
                 }
-                allCache.put(repoKey, repoCache)
-                saveSyncCache(allCache)
 
-                uiHandler.post {
-                    appendBuildLog("📦 Sync selesai: $pushed diubah, $skipped di-skip (cache)")
-                    setBuildStatus("running", "Memicu workflow GitHub Actions...")
+                var pushed = 0
+                if (changedEntries.isNotEmpty()) {
+                    uiHandler.post {
+                        appendBuildLog("⚡ Git Trees API: ${changedEntries.size} diubah, $skipped di-skip (cache)")
+                    }
+                    val refObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/$brEnc"))
+                    val baseCommitSha = refObj.getJSONObject("object").getString("sha")
+                    val commitObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/commits/$baseCommitSha"))
+                    val baseTreeSha = commitObj.getJSONObject("tree").getString("sha")
+
+                    val treeArr = JSONArray()
+                    val pendingHashes = mutableListOf<Triple<String, String, String>>()
+                    for ((fp, content, hash) in changedEntries) {
+                        val blobBody = JSONObject().apply {
+                            put("content", content)
+                            put("encoding", "utf-8")
+                        }
+                        val blobResp = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/blobs", "POST", blobBody.toString()))
+                        val blobSha = blobResp.getString("sha")
+                        treeArr.put(JSONObject().apply {
+                            put("path", fp)
+                            put("mode", "100644")
+                            put("type", "blob")
+                            put("sha", blobSha)
+                        })
+                        pendingHashes.add(Triple(fp, hash, blobSha))
+                        pushed++
+                    }
+
+                    val treeBody = JSONObject().apply {
+                        put("base_tree", baseTreeSha)
+                        put("tree", treeArr)
+                    }
+                    val newTreeSha = JSONObject(
+                        ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/trees", "POST", treeBody.toString())
+                    ).getString("sha")
+
+                    val newCommitBody = JSONObject().apply {
+                        put("message", "chore: sync $pushed file(s) from NativeIDE")
+                        put("tree", newTreeSha)
+                        put("parents", JSONArray().put(baseCommitSha))
+                    }
+                    val newCommitSha = JSONObject(
+                        ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/commits", "POST", newCommitBody.toString())
+                    ).getString("sha")
+
+                    val updateRefBody = JSONObject().put("sha", newCommitSha)
+                    ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/refs/heads/$brEnc", "PATCH", updateRefBody.toString())
+
+                    for ((fp, hash, blobSha) in pendingHashes) {
+                        repoCache.put(fp, JSONObject().apply {
+                            put("hash", hash)
+                            put("sha", blobSha)
+                        })
+                    }
+                    allCache.put(repoKey, repoCache)
+                    saveSyncCache(allCache)
+                    uiHandler.post {
+                        appendBuildLog("✓ 1 commit atomik terkirim (${newCommitSha.take(7)}): $pushed file, $skipped di-skip")
+                        setBuildStatus("running", "Memicu workflow GitHub Actions...")
+                    }
+                } else {
+                    uiHandler.post {
+                        appendBuildLog("📦 Semua file up-to-date (0 berubah, $skipped di-skip cache)")
+                        setBuildStatus("running", "Memicu workflow GitHub Actions...")
+                    }
                 }
                 var dispatchOk = false
                 try {
