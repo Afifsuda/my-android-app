@@ -4160,12 +4160,8 @@ class MainActivity : Activity(), LifecycleOwner {
         if (!::webPreviewBackBtn.isInitialized) return
         uiHandler.removeCallbacks(webPreviewAutoHideRunnable)
         webPreviewBackBtn.animate().cancel()
-        if (webPreviewBackBtn.visibility != View.VISIBLE) {
-            webPreviewBackBtn.alpha = 0f
-            webPreviewBackBtn.visibility = View.VISIBLE
-        }
-        webPreviewBackBtn.animate().alpha(1f).setDuration(160L).start()
-        uiHandler.postDelayed(webPreviewAutoHideRunnable, 3000L)
+        webPreviewBackBtn.alpha = 1f
+        webPreviewBackBtn.visibility = View.VISIBLE
     }
 
     private fun closeWebLivePreview() {
