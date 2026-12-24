@@ -1935,7 +1935,7 @@ class MainActivity : Activity(), LifecycleOwner {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(bgCard(), borderColor(), 20, 1)
             setPadding(dp(20), dp(18), dp(20), dp(16))
-            elevation = dp(18).toFloat()
+            elevation = 0f
         }
         val fileName = path.substringAfterLast('/')
         card.addView(TextView(this).apply {
@@ -1990,8 +1990,9 @@ class MainActivity : Activity(), LifecycleOwner {
         dialog.setContentView(card)
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-            setDimAmount(0.28f)
-            setLayout(dp(270), ViewGroup.LayoutParams.WRAP_CONTENT)
+            decorView.setPadding(0, 0, 0, 0)
+            setDimAmount(0.30f)
+            setLayout(dp(276), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()
     }
@@ -2008,8 +2009,9 @@ class MainActivity : Activity(), LifecycleOwner {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(cardBg, cardBorder, 20, 1)
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            elevation = dp(20).toFloat()
+            elevation = 0f
         }
+        val openedAt = System.currentTimeMillis()
 
         fun makeRow(iconKind: String, label: String, color: Int, highlightBg: Int, onClick: () -> Unit): LinearLayout {
             return LinearLayout(this).apply {
@@ -2030,6 +2032,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     setTextColor(color)
                 })
                 setOnClickListener {
+                    if (System.currentTimeMillis() - openedAt < 280L) return@setOnClickListener
                     dialog.dismiss()
                     onClick()
                 }
@@ -2054,8 +2057,11 @@ class MainActivity : Activity(), LifecycleOwner {
         dialog.setContentView(card)
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-            setDimAmount(0.18f)
-            setLayout(dp(208), ViewGroup.LayoutParams.WRAP_CONTENT)
+            decorView.setPadding(0, 0, 0, 0)
+            setDimAmount(0.24f)
+            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            attributes = attributes.apply { y = dp(88) }
+            setLayout(dp(212), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()
     }
