@@ -4392,7 +4392,7 @@ class MainActivity : Activity(), LifecycleOwner {
         // Top hairline
         consolePanel.addView(View(this).apply { setBackgroundColor(Color.parseColor("#D9D9D9")) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
 
-        // Tab strip: hanya Console & Network
+        // Tab strip: hanya Console & Network (fixed 40dp height, 50/50 split agar tidak overflow/melar)
         val tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#F3F3F3"))
@@ -4405,19 +4405,19 @@ class MainActivity : Activity(), LifecycleOwner {
                 setTextColor(Color.parseColor("#333333"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 gravity = Gravity.CENTER
-                setPadding(dp(18), dp(10), dp(18), dp(10))
+                isSingleLine = true
             }
             val ind = View(this).apply { setBackgroundColor(Color.parseColor("#1A73E8")) }
-            box.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            box.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             box.addView(ind, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2), Gravity.BOTTOM))
             return Triple(box, tv, ind)
         }
 
         val (tabConsoleBox, tabConsoleTv, tabConsoleInd) = makeTabCell("Console")
         val (tabNetworkBox, tabNetworkTv, tabNetworkInd) = makeTabCell("Network")
-        tabBar.addView(tabConsoleBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        tabBar.addView(tabNetworkBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        consolePanel.addView(tabBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        tabBar.addView(tabConsoleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        tabBar.addView(tabNetworkBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        consolePanel.addView(tabBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)))
         consolePanel.addView(View(this).apply { setBackgroundColor(Color.parseColor("#DCDCDC")) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
 
         // --- CONSOLE CONTAINER ---
@@ -4448,7 +4448,7 @@ class MainActivity : Activity(), LifecycleOwner {
             filterViews[key] = pill
             consoleToolbar.addView(pill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
         }
-        consoleContainer.addView(consoleToolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        consoleContainer.addView(consoleToolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)))
         consoleContainer.addView(View(this).apply { setBackgroundColor(Color.parseColor("#DCDCDC")) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
 
         val consoleList = LinearLayout(this).apply {
@@ -4517,7 +4517,7 @@ class MainActivity : Activity(), LifecycleOwner {
         val netClearIcon = makeClearIcon()
         netToolbar.addView(netRecDot, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(12) })
         netToolbar.addView(netClearIcon, LinearLayout.LayoutParams(dp(24), dp(24)))
-        networkContainer.addView(netToolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        networkContainer.addView(netToolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)))
         networkContainer.addView(View(this).apply { setBackgroundColor(Color.parseColor("#DCDCDC")) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
 
         val netTable = LinearLayout(this).apply {
@@ -4713,9 +4713,10 @@ class MainActivity : Activity(), LifecycleOwner {
         refreshDevTabs()
         renderNetworkRows()
 
+        consolePanel.setPadding(0, 0, 0, dp(10))
         webPreviewModal.addView(
             consolePanel,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.BOTTOM)
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320), Gravity.BOTTOM)
         )
         webPreviewDragBtn.bringToFront()
 
