@@ -127,10 +127,7 @@ class MainActivity : Activity(), LifecycleOwner {
     private var mcpPollThread: Thread? = null
 
     private val templates = listOf(
-        TemplateDef("kotlin", "Umum", "Kotlin", "main", "MyAndroidApp", "com.example.app", "projects/umum", "#2563EB"),
-        TemplateDef("flutter", "Flutter", "Flutter", "flutter", "MyFlutterApp", "com.example.my_flutter_app", "projects/flutter", "#0EA5E9"),
-        TemplateDef("rust", "Rust", "Rust", "rust", "MyRustApp", "com.example.rustapp", "projects/rust", "#F97316"),
-        TemplateDef("web", "Web", "Web", "web", "MyWebApp", "com.example.webapp", "projects/web", "#10B981")
+        TemplateDef("shader", "Compute Shader", "GLES 3.1", "nativeshader", "MyShader", "com.afif.shader", "projects/shader", "#10B981")
     )
 
     private var isDark = false
@@ -666,7 +663,7 @@ class MainActivity : Activity(), LifecycleOwner {
         ))
     }
 
-    // Step 1: Pilih Template
+    // Step 1: Pilih Template (1 tombol Compute Shader dulu, lainnya menyusul)
     private fun buildStepTemplates() {
         stepTemplatesView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -674,32 +671,21 @@ class MainActivity : Activity(), LifecycleOwner {
         }
 
         stepTemplatesView.addView(
-            buildStepHeader("Pilih Template", "Lanjut isi nama aplikasi & paket") {
+            buildStepHeader("Pilih Template", "Template shader lainnya menyusul") {
                 showStartMenuStep("home")
             }
         )
 
-        // 2x2 Grid for Umum, Flutter, Rust, Web
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-        val mainFour = templates.take(4)
-        row1.addView(buildTemplateTile(mainFour[0]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        row1.addView(buildTemplateTile(mainFour[1]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
-        row2.addView(buildTemplateTile(mainFour[2]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        row2.addView(buildTemplateTile(mainFour[3]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
-
-        stepTemplatesView.addView(row1, lpMatchWrap(0, 12, 0, 8))
-        stepTemplatesView.addView(row2, lpMatchWrap(0, 0, 0, 8))
-
-        // Full-width Indigo cards: Build CloudIDE APK & Build Native IDE APK (Kotlin + Rust)
-        // Template wrapper APK disembunyikan saat berjalan di dalam NativeIDE APK
+        stepTemplatesView.addView(
+            buildWideTemplateTile(templates[0], "OpenGL ES 3.1 • GLSL Compute Shader"),
+            lpMatchWrap(0, 12, 0, 8)
+        )
     }
 
     private fun buildTemplateIconView(templateId: String, sizeDp: Int): ImageView {
         val resId = when (templateId) {
             "flutter" -> R.drawable.ic_flutter
-            "rust", "kotlinrustide" -> R.drawable.ic_rust
+            "rust", "kotlinrustide", "shader" -> R.drawable.ic_rust
             "web", "webviewide" -> R.drawable.ic_html5
             else -> R.drawable.ic_kotlin
         }
@@ -1245,7 +1231,7 @@ Tap orb bulat untuk membuka panel Log | Info (solid white).
         editorScreen.visibility = View.VISIBLE
         openFile(firstPath)
         if (::previewBtnWrap.isInitialized) {
-            previewBtnWrap.visibility = if (activeTemplateId == "web") View.VISIBLE else View.GONE
+            previewBtnWrap.visibility = View.VISIBLE
         }
         renderFileTree()
         renderTabs()
@@ -1564,12 +1550,9 @@ Tap orb bulat untuk membuka panel Log | Info (solid white).
         previewBtnWrap = toolbarIconBtn(R.drawable.tb_preview, Color.parseColor(if (isDark) "#34D399" else "#059669")) {
             openWebLivePreview()
         }.apply {
-            visibility = if (activeTemplateId == "web") View.VISIBLE else View.GONE
+            visibility = View.VISIBLE
         }
         toolbar.addView(previewBtnWrap)
-        toolbar.addView(toolbarIconBtn(R.drawable.tb_run, iconActive) {
-            runGithubBuild()
-        })
         val closeBtnView = toolbarIconBtn(R.drawable.tb_close, iconActive) { closeTab(activePath) }
         (closeBtnView.layoutParams as LinearLayout.LayoutParams).marginEnd = 0
         toolbar.addView(closeBtnView)
@@ -2601,7 +2584,7 @@ Tap orb bulat untuk membuka panel Log | Info (solid white).
             gravity = Gravity.CENTER_VERTICAL
         }
         mHead.addView(TextView(this).apply {
-            text = "Pengaturan GitHub Actions"
+            text = "Pengaturan"
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(textPrimary())
@@ -2767,14 +2750,30 @@ Tap orb bulat untuk membuka panel Log | Info (solid white).
                 Toast.makeText(this@MainActivity, "Pengaturan GitHub disimpan", Toast.LENGTH_SHORT).show()
             }
         }
-        val leftBtns = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(pullBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
-            addView(commitsBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // Sembunyikan field & tombol GitHub Actions di KotlinRust Shader (tetap terinisialisasi agar aman)
+        for (i in 1 until card.childCount) {
+            card.getChildAt(i).visibility = View.GONE
         }
-        btnRow.addView(leftBtns, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        btnRow.addView(saveCfgBtn)
-        card.addView(btnRow, lpMatchWrap(0, 0, 0, 10))
+        val shaderSaveBtn = TextView(this).apply {
+            text = "Simpan"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBox(accentBlue(), Color.TRANSPARENT, 999, 0)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener {
+                if (::mcpUrlInput.isInitialized && ::mcpTokenInput.isInitialized) {
+                    saveMcpConfig(mcpUrlInput.text.toString().trim(), mcpTokenInput.text.toString().trim())
+                }
+                ghModalOverlay.visibility = View.GONE
+                Toast.makeText(this@MainActivity, "Pengaturan disimpan", Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnRow.addView(saveCfgBtn, LinearLayout.LayoutParams(0, 0))
+        btnRow.visibility = View.GONE
+        card.addView(btnRow, lpMatchWrap(0, 0, 0, 0))
+        card.addView(shaderSaveBtn, lpMatchWrap(0, 0, 0, 10))
 
         // Sync Folder HP (SAF ↔ IDE)
         val safSyncBtn = TextView(this).apply {
