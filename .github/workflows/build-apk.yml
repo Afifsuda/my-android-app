@@ -29,6 +29,12 @@ jobs:
         with:
           tool: cargo-ndk
 
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust Core Tests
+        run: cargo test --lib
+
       - name: Build Rust Core .so (arm64-v8a)
         run: |
           mkdir -p app/src/main/jniLibs
