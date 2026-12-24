@@ -968,23 +968,36 @@ class MainActivity : Activity(), LifecycleOwner {
         val compute = """#version 310 es
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(rgba8, binding = 0) writeonly uniform highp image2D outImg;
+layout(rgba8, binding = 1) readonly uniform highp image2D backBuffer;
 
 uniform float uTime;
 uniform vec2 uResolution;
 uniform int uFrame;
+uniform vec4 uTouch;       // xy = pos(px), zw = start(px)
+uniform vec2 uTouchUV;     // normalized [0..1]
+uniform vec2 uTouchDelta;  // drag delta(px)
+uniform int uTouchDown;    // 1 saat ditekan
 
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     ivec2 sz = imageSize(outImg);
     if (px.x >= sz.x || px.y >= sz.y) return;
 
-    vec2 uv = (vec2(px) + 0.5) / vec2(sz);
-    float d = length(uv - 0.5);
-    float wave = 0.5 + 0.5 * sin(d * 24.0 - uTime * 3.0);
-    vec3 col = mix(vec3(0.06, 0.09, 0.16), vec3(0.18, 0.56, 0.96), wave);
-    col += 0.15 * vec3(uv.x, uv.y, 1.0 - uv.x);
+    vec2 uv = (vec2(px) + 0.5) / uResolution;
+    vec3 prev = (uFrame > 0) ? imageLoad(backBuffer, px).rgb * 0.96 : vec3(0.05, 0.08, 0.14);
 
-    imageStore(outImg, px, vec4(col, 1.0));
+    // Efek gelombang + trail interaktif saat layar disentuh
+    float dCenter = length(uv - 0.5);
+    float ambient = 0.018 * (0.5 + 0.5 * sin(dCenter * 22.0 - uTime * 2.5));
+    vec3 col = prev + vec3(ambient * 0.4, ambient * 0.8, ambient * 1.4);
+
+    if (uTouchDown == 1) {
+        float dt = length(vec2(px) - uTouch.xy);
+        float brush = exp(-dt * dt / 900.0);
+        col += brush * vec3(0.25, 0.72, 1.0);
+    }
+
+    imageStore(outImg, px, vec4(clamp(col, 0.0, 1.0), 1.0));
 }
 """
         val readme = """# $appName (Compute Shader)
@@ -3185,6 +3198,11 @@ Tap orb bulat untuk membuka panel Log | Info (solid white).
                     } else {
                         true to sb.toString().trimEnd()
                     }
+                }
+                "get_shader_log" -> {
+                    val info = ShaderPreviewActivity.lastGpuInfo
+                    val log = ShaderPreviewActivity.lastCompileLog
+                    true to "GPU: $info\n$log"
                 }
                 "search_text" -> {
                     val q = args.optString("query", "")
