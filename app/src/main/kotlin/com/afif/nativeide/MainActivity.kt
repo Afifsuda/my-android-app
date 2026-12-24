@@ -3135,10 +3135,7 @@ class MainActivity : Activity(), LifecycleOwner {
                         dirtyPaths.remove(oldPath)
                         val idx = openTabs.indexOf(oldPath)
                         if (idx >= 0) openTabs[idx] = newPath
-                        if (activePath == oldPath) {
-                            activePath = newPath
-                            updateEditorHeader()
-                        }
+                        if (activePath == oldPath) activePath = newPath
                         renderTabs()
                         renderFileTree()
                     }
