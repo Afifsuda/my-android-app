@@ -414,15 +414,11 @@ class MainActivity : Activity(), LifecycleOwner {
     // ==================== PERSISTENCE (SharedPreferences JSON) ====================
 
     private fun loadProjects(): JSONArray {
-        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_PROJECTS, "[]") ?: "[]"
-        return try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+        return ProjectStorage.load(this, PREFS_NAME, KEY_PROJECTS)
     }
 
     private fun saveProjects(arr: JSONArray) {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_PROJECTS, arr.toString())
-            .commit()
+        ProjectStorage.save(this, arr)
     }
 
     private fun formatShortDate(ts: Long): String {
@@ -2455,7 +2451,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 owner = o.optString("owner", "Afifsuda").ifBlank { "Afifsuda" },
                 repo = o.optString("repo", "my-android-app").ifBlank { "my-android-app" },
                 branch = activeBranch.ifBlank { o.optString("branch", "nativeide").ifBlank { "nativeide" } },
-                token = o.optString("token", "")
+                token = SecureTokenStore.decrypt(o.optString("token", ""))
             )
         } catch (_: Exception) {
             GhConfig("Afifsuda", "my-android-app", activeBranch.ifBlank { "nativeide" }, "")
@@ -2467,7 +2463,7 @@ class MainActivity : Activity(), LifecycleOwner {
             put("owner", cfg.owner.trim().ifBlank { "Afifsuda" })
             put("repo", cfg.repo.trim().ifBlank { "my-android-app" })
             put("branch", cfg.branch.trim().ifBlank { activeBranch })
-            put("token", cfg.token.trim())
+            put("token", SecureTokenStore.encrypt(cfg.token.trim()))
         }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_GH_CONFIG, o.toString()).apply()
@@ -2937,7 +2933,7 @@ class MainActivity : Activity(), LifecycleOwner {
             val o = JSONObject(raw)
             McpConfig(
                 url = o.optString("url", "").trim().trimEnd('/'),
-                token = o.optString("token", "").trim()
+                token = SecureTokenStore.decrypt(o.optString("token", "")).trim()
             )
         } catch (_: Exception) {
             McpConfig("", "")
@@ -2949,7 +2945,7 @@ class MainActivity : Activity(), LifecycleOwner {
         val cleanToken = token.trim()
         val o = JSONObject().apply {
             put("url", cleanUrl)
-            put("token", cleanToken)
+            put("token", SecureTokenStore.encrypt(cleanToken))
         }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_MCP_CONFIG, o.toString()).apply()
@@ -3117,6 +3113,86 @@ class MainActivity : Activity(), LifecycleOwner {
                         renderFileTree()
                     }
                     if (ok) true to "File $path dihapus." else false to "File $path gagal dihapus atau tidak ditemukan."
+                }
+                "rename_file" -> {
+                    val oldPath = args.optString("old_path", "").trim().trimStart('/')
+                    val newPath = args.optString("new_path", "").trim().trimStart('/')
+                    if (oldPath.isEmpty() || newPath.isEmpty() || oldPath.contains("..") || newPath.contains("..")) {
+                        return false to "Parameter old_path/new_path tidak valid."
+                    }
+                    if (!NativeCore.nativeGetFileList().lines().any { it == oldPath }) {
+                        return false to "File sumber $oldPath tidak ditemukan."
+                    }
+                    val content = NativeCore.nativeReadFile(oldPath)
+                    NativeCore.nativeWriteFile(newPath, content)
+                    NativeCore.nativeDeleteFile(oldPath)
+                    if (activeTreeUriStr.isNotEmpty()) {
+                        deletePathFromSaf(oldPath)
+                        syncSingleFileToSaf(newPath, content)
+                    }
+                    persistAllFilesToSavedProject()
+                    uiHandler.post {
+                        dirtyPaths.remove(oldPath)
+                        val idx = openTabs.indexOf(oldPath)
+                        if (idx >= 0) openTabs[idx] = newPath
+                        if (activePath == oldPath) {
+                            activePath = newPath
+                            updateEditorHeader()
+                        }
+                        renderTabs()
+                        renderFileTree()
+                    }
+                    true to "File berhasil diganti nama: $oldPath -> $newPath"
+                }
+                "create_folder" -> {
+                    val folder = args.optString("path", "").trim().trim('/')
+                    if (folder.isEmpty() || folder.contains("..")) {
+                        return false to "Parameter path folder tidak valid."
+                    }
+                    val parts = folder.split('/').filter { it.isNotBlank() }
+                    var acc = ""
+                    for (seg in parts) {
+                        acc = if (acc.isEmpty()) seg else "$acc/$seg"
+                        projectFolders.add(acc)
+                        expandedFolders.add(acc)
+                    }
+                    if (activeTreeUriStr.isNotEmpty()) {
+                        Thread { SafSyncHelper.createFolder(this@MainActivity, activeTreeUriStr, folder) }.start()
+                    }
+                    persistAllFilesToSavedProject()
+                    uiHandler.post { renderFileTree() }
+                    true to "Folder $folder berhasil dibuat."
+                }
+                "get_file_diff" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    val newContent = args.optString("new_content", "")
+                    if (path.isEmpty() || path.contains("..")) {
+                        return false to "Path tidak valid."
+                    }
+                    val oldLines = NativeCore.nativeReadFile(path).lines()
+                    val newLines = newContent.lines()
+                    val maxLen = maxOf(oldLines.size, newLines.size)
+                    val sb = StringBuilder()
+                    sb.append("--- a/").append(path).append("\n+++ b/").append(path).append('\n')
+                    var changes = 0
+                    for (i in 0 until maxLen) {
+                        val o = oldLines.getOrNull(i)
+                        val n = newLines.getOrNull(i)
+                        if (o != n) {
+                            if (o != null) sb.append('-').append(i + 1).append(": ").append(o).append('\n')
+                            if (n != null) sb.append('+').append(i + 1).append(": ").append(n).append('\n')
+                            changes++
+                            if (changes >= 120) {
+                                sb.append("... (diff dipotong di 120 perubahan)\n")
+                                break
+                            }
+                        }
+                    }
+                    if (changes == 0) {
+                        true to "Tidak ada perbedaan pada $path."
+                    } else {
+                        true to sb.toString().trimEnd()
+                    }
                 }
                 "search_text" -> {
                     val q = args.optString("query", "")
@@ -3704,54 +3780,40 @@ class MainActivity : Activity(), LifecycleOwner {
     private fun applySyntaxHighlight() {
         if (!::codeEditor.isInitialized) return
         val editable = codeEditor.text ?: return
-        if (editable.length > 30000) return
 
         val oldSpans = editable.getSpans(0, editable.length, ForegroundColorSpan::class.java)
         for (s in oldSpans) editable.removeSpan(s)
 
         val src = editable.toString()
+        if (src.isEmpty()) return
+        val ext = activePath.substringAfterLast('.', "").lowercase()
+        val raw = try { NativeCore.nativeHighlight(src, ext) } catch (_: Throwable) { "" }
+        if (raw.isEmpty()) return
+
         val kwColor = if (isDark) Color.parseColor("#F47067") else Color.parseColor("#CF222E")
         val strColor = if (isDark) Color.parseColor("#96D0FF") else Color.parseColor("#0A3069")
         val cmtColor = if (isDark) Color.parseColor("#768390") else Color.parseColor("#6E7781")
         val numColor = if (isDark) Color.parseColor("#6CB6FF") else Color.parseColor("#0550AE")
         val typeColor = if (isDark) Color.parseColor("#DCBDFB") else Color.parseColor("#8250DF")
+        val maxLen = editable.length
 
-        fun colorRegex(pattern: String, color: Int, flags: Int = 0) {
-            try {
-                val m = java.util.regex.Pattern.compile(pattern, flags).matcher(src)
-                while (m.find()) {
-                    editable.setSpan(ForegroundColorSpan(color), m.start(), m.end(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
-            } catch (_: Exception) {}
-        }
-
-        val ext = activePath.substringAfterLast('.', "").lowercase()
-        when (ext) {
-            "kt", "java", "rs", "js", "ts", "dart", "c", "cpp", "cs" -> {
-                colorRegex("\\b(fun|val|var|class|object|interface|return|if|else|when|for|while|in|is|as|override|private|public|protected|import|package|fn|let|mut|pub|struct|impl|enum|match|use|mod|const|function|async|await|try|catch|finally|null|true|false|this|super|void|new|throw|break|continue)\\b", kwColor)
-                colorRegex("\\b[A-Z][A-Za-z0-9_]*\\b", typeColor)
-                colorRegex("\\b\\d+(\\.\\d+)?[fFLu]?\\b", numColor)
-                colorRegex("\"(\\\\.|[^\"\\\\])*\"", strColor)
-                colorRegex("//[^\\n]*", cmtColor)
-                colorRegex("/\\*[\\s\\S]*?\\*/", cmtColor)
+        for (line in raw.lineSequence()) {
+            if (line.isEmpty()) continue
+            val c1 = line.indexOf(',')
+            val c2 = if (c1 >= 0) line.indexOf(',', c1 + 1) else -1
+            if (c1 <= 0 || c2 <= c1 + 1 || c2 + 1 >= line.length) continue
+            val start = line.substring(0, c1).toIntOrNull() ?: continue
+            val end = line.substring(c1 + 1, c2).toIntOrNull() ?: continue
+            if (start < 0 || end <= start || end > maxLen) continue
+            val color = when (line[c2 + 1]) {
+                'k' -> kwColor
+                's' -> strColor
+                'c' -> cmtColor
+                'n' -> numColor
+                't' -> typeColor
+                else -> continue
             }
-            "xml", "html" -> {
-                colorRegex("</?[A-Za-z0-9_:-]+|/?>", kwColor)
-                colorRegex("\\b[A-Za-z_:-]+(?==)", typeColor)
-                colorRegex("\"[^\"]*\"", strColor)
-                colorRegex("<!--[\\s\\S]*?-->", cmtColor)
-            }
-            "css", "scss" -> {
-                colorRegex("\\b[a-z-]+(?=\\s*:)", typeColor)
-                colorRegex("#[0-9a-fA-F]{3,8}\\b|\\b\\d+(\\.\\d+)?(px|dp|sp|rem|em|%)?\\b", numColor)
-                colorRegex("/\\*[\\s\\S]*?\\*/", cmtColor)
-            }
-            "yml", "yaml", "toml", "json", "properties", "gradle" -> {
-                colorRegex("^\\s*[A-Za-z0-9_.-]+(?=\\s*[:=])", typeColor, java.util.regex.Pattern.MULTILINE)
-                colorRegex("\"[^\"]*\"|'[^']*'", strColor)
-                colorRegex("\\b(true|false|null|\\d+)\\b", numColor)
-                colorRegex("#[^\\n]*", cmtColor)
-            }
+            editable.setSpan(ForegroundColorSpan(color), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 
@@ -4092,42 +4154,8 @@ class MainActivity : Activity(), LifecycleOwner {
     private fun deletePathFromSaf(relPath: String) {
         val treeUriStr = activeTreeUriStr
         if (treeUriStr.isEmpty()) return
-        val clean = relPath.trim().trim('/')
-        if (clean.isEmpty()) return
         Thread {
-            try {
-                val treeUri = Uri.parse(treeUriStr)
-                val docId = DocumentsContract.getTreeDocumentId(treeUri)
-                var parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                val parts = clean.split('/').filter { it.isNotBlank() }
-                if (parts.isEmpty()) return@Thread
-
-                fun findChild(parentUri: Uri, name: String): Uri? {
-                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                        treeUri,
-                        DocumentsContract.getDocumentId(parentUri)
-                    )
-                    contentResolver.query(
-                        childrenUri,
-                        arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                        null, null, null
-                    )?.use { c ->
-                        while (c.moveToNext()) {
-                            if (c.getString(1) == name) {
-                                return DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0))
-                            }
-                        }
-                    }
-                    return null
-                }
-
-                for (i in 0 until parts.size - 1) {
-                    val nextUri = findChild(parentDocUri, parts[i]) ?: return@Thread
-                    parentDocUri = nextUri
-                }
-                val targetUri = findChild(parentDocUri, parts.last()) ?: return@Thread
-                DocumentsContract.deleteDocument(contentResolver, targetUri)
-            } catch (_: Exception) {}
+            SafSyncHelper.deletePath(this@MainActivity, treeUriStr, relPath)
         }.start()
     }
 
@@ -4165,7 +4193,6 @@ class MainActivity : Activity(), LifecycleOwner {
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
             webViewClient = WebViewClient()
-            webChromeClient = WebChromeClient()
             addJavascriptInterface(PreviewAndroidBridge(this@MainActivity) { webPreviewView }, "AndroidBridge")
             setBackgroundColor(Color.WHITE)
         }
@@ -4245,14 +4272,10 @@ class MainActivity : Activity(), LifecycleOwner {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.animate().alpha(0.55f).setDuration(300L).start()
                     if (!moved) {
-                        // Tap: tampilkan ulang tombol kembali (atau toggle sembunyi)
-                        if (webPreviewBackBtn.visibility == View.VISIBLE && webPreviewBackBtn.alpha > 0.5f) {
-                            uiHandler.removeCallbacks(webPreviewAutoHideRunnable)
-                            webPreviewBackBtn.animate().alpha(0f).setDuration(180L).withEndAction {
-                                webPreviewBackBtn.visibility = View.GONE
-                            }.start()
-                        } else {
-                            showWebPreviewControls()
+                        showWebPreviewControls()
+                        val consolePanel = webPreviewModal.findViewWithTag<View>("js_console_panel")
+                        if (consolePanel != null) {
+                            consolePanel.visibility = if (consolePanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                         }
                     }
                     true
@@ -4271,6 +4294,129 @@ class MainActivity : Activity(), LifecycleOwner {
             webPreviewDragBtn.translationX = initX
             webPreviewDragBtn.translationY = initY
         }
+
+        // Floating JS Console panel (dibuka/tutup lewat tap orb webPreviewDragBtn)
+        val consoleLogs = StringBuilder()
+        val consolePanel = LinearLayout(this).apply {
+            tag = "js_console_panel"
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = roundedBox(Color.parseColor("#E614161A"), Color.parseColor("#33FFFFFF"), 14, 1)
+            elevation = dp(18).toFloat()
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+        }
+        val consoleHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        val consoleTitle = TextView(this).apply {
+            text = "JS Console"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val consoleClearBtn = TextView(this).apply {
+            text = "Clear"
+            setTextColor(Color.parseColor("#A0A8B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        val consoleCloseBtn = TextView(this).apply {
+            text = "Close"
+            setTextColor(Color.parseColor("#F87171"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(8), dp(4), dp(4), dp(4))
+        }
+        consoleHeader.addView(consoleTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        consoleHeader.addView(consoleClearBtn)
+        consoleHeader.addView(consoleCloseBtn)
+
+        val consoleOutput = TextView(this).apply {
+            setTextColor(Color.parseColor("#D4D9E2"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = monoFont
+            text = "Console siap."
+        }
+        val consoleScroll = ScrollView(this).apply {
+            addView(consoleOutput, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val consoleInputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val consoleInput = EditText(this).apply {
+            hint = "eval JS..."
+            setHintTextColor(Color.parseColor("#6E7684"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = monoFont
+            isSingleLine = true
+            background = roundedBox(Color.parseColor("#242830"), Color.parseColor("#3B4250"), 8, 1)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        val consoleRunBtn = TextView(this).apply {
+            text = "Run"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            background = roundedBox(Color.parseColor("#2563EB"), Color.TRANSPARENT, 8, 0)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+        }
+        consoleInputRow.addView(consoleInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        consoleInputRow.addView(consoleRunBtn)
+
+        consolePanel.addView(consoleHeader)
+        consolePanel.addView(consoleScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(130)))
+        consolePanel.addView(consoleInputRow)
+
+        fun appendConsoleLine(level: String, msg: String) {
+            uiHandler.post {
+                if (consoleLogs.length > 16000) consoleLogs.delete(0, 4000)
+                val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                consoleLogs.append("[").append(ts).append(" ").append(level).append("] ").append(msg).append('\n')
+                consoleOutput.text = consoleLogs.toString().trimEnd()
+                consoleScroll.post { consoleScroll.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
+
+        consoleClearBtn.setOnClickListener {
+            consoleLogs.clear()
+            consoleOutput.text = "Console dibersihkan."
+        }
+        consoleCloseBtn.setOnClickListener {
+            consolePanel.visibility = View.GONE
+        }
+        consoleRunBtn.setOnClickListener {
+            val code = consoleInput.text.toString().trim()
+            if (code.isNotEmpty()) {
+                appendConsoleLine("IN", code)
+                webPreviewView.evaluateJavascript(code) { res ->
+                    appendConsoleLine("OUT", res ?: "undefined")
+                }
+                consoleInput.setText("")
+            }
+        }
+
+        webPreviewView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(cm: android.webkit.ConsoleMessage): Boolean {
+                val lvl = when (cm.messageLevel()) {
+                    android.webkit.ConsoleMessage.MessageLevel.ERROR -> "ERR"
+                    android.webkit.ConsoleMessage.MessageLevel.WARNING -> "WRN"
+                    else -> "LOG"
+                }
+                appendConsoleLine(lvl, "${cm.message()} (L${cm.lineNumber()})")
+                return true
+            }
+        }
+
+        webPreviewModal.addView(
+            consolePanel,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+                setMargins(dp(12), dp(12), dp(12), dp(16))
+            }
+        )
 
         editorScreen.addView(
             webPreviewModal,
