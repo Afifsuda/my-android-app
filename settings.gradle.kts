@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Cctv"
+rootProject.name = "CloudIDENative"
 include(":app")
