@@ -1927,26 +1927,137 @@ class MainActivity : Activity(), LifecycleOwner {
         updateLineNumbers()
     }
 
+    private fun showDeleteConfirmDialog(path: String, isFolder: Boolean) {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val dangerColor = Color.parseColor(if (isDark) "#F87171" else "#DC2626")
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(bgCard(), borderColor(), 20, 1)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            elevation = dp(18).toFloat()
+        }
+        val fileName = path.substringAfterLast('/')
+        card.addView(TextView(this).apply {
+            text = "Hapus $fileName?"
+            textSize = 15f
+            typeface = uiFont
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textPrimary())
+        })
+        card.addView(TextView(this).apply {
+            text = if (isFolder) "Folder dan seluruh isinya akan dihapus dari proyek." else "File akan dihapus permanen dari proyek dan folder."
+            textSize = 12f
+            typeface = uiFont
+            setTextColor(textMuted())
+            setPadding(0, dp(6), 0, dp(16))
+        })
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val cancelBtn = TextView(this).apply {
+            text = "Batal"
+            textSize = 13f
+            typeface = uiFont
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textBody())
+            gravity = Gravity.CENTER
+            background = roundedBox(bgSoftHover(), Color.TRANSPARENT, 12, 0)
+            setPadding(dp(16), dp(9), dp(16), dp(9))
+            setOnClickListener { dialog.dismiss() }
+        }
+        val deleteBtn = TextView(this).apply {
+            text = "Delete"
+            textSize = 13f
+            typeface = uiFont
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = roundedBox(dangerColor, Color.TRANSPARENT, 12, 0)
+            setPadding(dp(16), dp(9), dp(16), dp(9))
+            setOnClickListener {
+                dialog.dismiss()
+                deleteTreeItem(path, isFolder)
+            }
+        }
+        btnRow.addView(cancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(8)
+        })
+        btnRow.addView(deleteBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        card.addView(btnRow)
+
+        dialog.setContentView(card)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.28f)
+            setLayout(dp(270), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
+    }
+
     private fun showItemContextMenu(path: String, isFolder: Boolean) {
-        val options = arrayOf("✎ Rename", "Hapus")
-        AlertDialog.Builder(this)
-            .setTitle(path.substringAfterLast('/'))
-            .setItems(options) { _, which ->
-                if (which == 0) {
-                    renamingPath = path
-                    renamingType = if (isFolder) "folder" else "file"
-                    creatingItemParent = null
-                    renderFileTree()
-                } else {
-                    AlertDialog.Builder(this)
-                        .setTitle("Yakin Hapus?")
-                        .setMessage("Hapus ${path.substringAfterLast('/')}?")
-                        .setPositiveButton("Hapus") { _, _ -> deleteTreeItem(path, isFolder) }
-                        .setNegativeButton("Batal", null)
-                        .show()
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val dangerColor = Color.parseColor(if (isDark) "#F87171" else "#DC2626")
+        val cardBg = if (isDark) Color.parseColor("#1C2128") else Color.WHITE
+        val pillBg = if (isDark) Color.parseColor("#272E38") else Color.parseColor("#F4F5F7")
+        val cardBorder = if (isDark) Color.parseColor("#30363D") else Color.parseColor("#EAECEF")
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(cardBg, cardBorder, 20, 1)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            elevation = dp(20).toFloat()
+        }
+
+        fun makeRow(iconKind: String, label: String, color: Int, highlightBg: Int, onClick: () -> Unit): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBox(highlightBg, Color.TRANSPARENT, 14, 0)
+                setPadding(dp(14), dp(13), dp(14), dp(13))
+                isClickable = true
+                isFocusable = true
+                addView(VectorIconView(this@MainActivity, iconKind, color), LinearLayout.LayoutParams(dp(19), dp(19)).apply {
+                    marginEnd = dp(14)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = label
+                    textSize = 15f
+                    typeface = uiFont
+                    setTypeface(typeface, Typeface.NORMAL)
+                    setTextColor(color)
+                })
+                setOnClickListener {
+                    dialog.dismiss()
+                    onClick()
                 }
             }
-            .show()
+        }
+
+        val renameRow = makeRow("pencil", "Rename", textPrimary(), pillBg) {
+            renamingPath = path
+            renamingType = if (isFolder) "folder" else "file"
+            creatingItemParent = null
+            renderFileTree()
+        }
+        val deleteRow = makeRow("trash", "Delete", dangerColor, Color.TRANSPARENT) {
+            showDeleteConfirmDialog(path, isFolder)
+        }
+
+        card.addView(renameRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(4)
+        })
+        card.addView(deleteRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        dialog.setContentView(card)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.18f)
+            setLayout(dp(208), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
     }
 
     private fun renderFileTree() {
@@ -4288,6 +4399,40 @@ class VectorIconView(context: Context, private val kind: String, color: Int) : V
                 p.lineTo(w * 0.12f, h * 0.76f)
                 p.close()
                 canvas.drawPath(p, paint)
+            }
+            "pencil" -> {
+                paint.strokeWidth = (w * 0.10f).coerceAtLeast(2.4f)
+                val p = Path()
+                p.moveTo(w * 0.18f, h * 0.72f)
+                p.lineTo(w * 0.22f, h * 0.56f)
+                p.lineTo(w * 0.66f, h * 0.12f)
+                p.lineTo(w * 0.82f, h * 0.28f)
+                p.lineTo(w * 0.38f, h * 0.72f)
+                p.close()
+                canvas.drawPath(p, paint)
+                canvas.drawLine(w * 0.56f, h * 0.22f, w * 0.72f, h * 0.38f, paint)
+                canvas.drawLine(w * 0.50f, h * 0.82f, w * 0.82f, h * 0.82f, paint)
+            }
+            "trash" -> {
+                paint.strokeWidth = (w * 0.10f).coerceAtLeast(2.4f)
+                // Lid & handle
+                canvas.drawLine(w * 0.16f, h * 0.26f, w * 0.84f, h * 0.26f, paint)
+                val handle = Path()
+                handle.moveTo(w * 0.36f, h * 0.26f)
+                handle.lineTo(w * 0.38f, h * 0.14f)
+                handle.lineTo(w * 0.62f, h * 0.14f)
+                handle.lineTo(w * 0.64f, h * 0.26f)
+                canvas.drawPath(handle, paint)
+                // Can body
+                val body = Path()
+                body.moveTo(w * 0.24f, h * 0.26f)
+                body.lineTo(w * 0.28f, h * 0.82f)
+                body.lineTo(w * 0.72f, h * 0.82f)
+                body.lineTo(w * 0.76f, h * 0.26f)
+                canvas.drawPath(body, paint)
+                // Inner lines
+                canvas.drawLine(w * 0.42f, h * 0.42f, w * 0.42f, h * 0.68f, paint)
+                canvas.drawLine(w * 0.58f, h * 0.42f, w * 0.58f, h * 0.68f, paint)
             }
         }
     }
