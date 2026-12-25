@@ -3022,10 +3022,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     obj.put("files", newFilesObj)
                     if (activeTreeUriStr.isNotEmpty()) obj.put("treeUri", activeTreeUriStr)
                     obj.put("updatedAt", System.currentTimeMillis())
-                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString(KEY_PROJECTS, arr.toString())
-                        .commit()
+                    saveProjects(arr)
                     return
                 }
             }
@@ -3897,7 +3894,10 @@ class MainActivity : Activity(), LifecycleOwner {
         isSyncingFromSaf = true
         var changedCount = 0
         val changedPaths = mutableListOf<String>()
+        val deletedPaths = mutableListOf<String>()
+        val seenInSaf = mutableSetOf<String>()
         val discoveredFolders = mutableSetOf<String>()
+        var rootQueried = false
         try {
             val treeUri = Uri.parse(treeUriStr)
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -3919,6 +3919,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     ),
                     null, null, null
                 )?.use { c ->
+                    if (prefix.isEmpty()) rootQueried = true
                     while (c.moveToNext()) {
                         val childId = c.getString(0) ?: continue
                         val name = c.getString(1) ?: continue
@@ -3931,6 +3932,7 @@ class MainActivity : Activity(), LifecycleOwner {
                             discoveredFolders.add(relPath)
                             walk(childUri, relPath)
                         } else {
+                            seenInSaf.add(relPath)
                             if (size > 2L * 1024L * 1024L) continue
                             val text = try {
                                 contentResolver.openInputStream(childUri)?.use { input ->
@@ -3944,7 +3946,6 @@ class MainActivity : Activity(), LifecycleOwner {
                             val current = if (existingSet.contains(relPath)) NativeCore.nativeReadFile(relPath) else null
                             if (current == null || current != text) {
                                 NativeCore.nativeWriteFile(relPath, text)
-                                persistActiveFileToSavedProject(relPath, text)
                                 val parts = relPath.split('/')
                                 if (parts.size > 1) {
                                     var acc = ""
@@ -3963,21 +3964,70 @@ class MainActivity : Activity(), LifecycleOwner {
 
             walk(rootUri, "")
 
+            if (rootQueried) {
+                for (fp in existingSet) {
+                    if (!shouldSkipSafPath(fp) && !seenInSaf.contains(fp)) {
+                        if (NativeCore.nativeDeleteFile(fp)) {
+                            deletedPaths.add(fp)
+                            changedCount++
+                        }
+                    }
+                }
+            }
+
             if (changedCount > 0) {
+                persistAllFilesToSavedProject()
+                val delCount = deletedPaths.size
                 uiHandler.post {
                     try {
+                        for (dp in deletedPaths) {
+                            dirtyPaths.remove(dp)
+                            openTabs.remove(dp)
+                        }
+                        projectFolders.clear()
                         projectFolders.addAll(discoveredFolders)
-                        renderFileTree()
-                        renderTabs()
-                        if (activePath.isNotEmpty() && changedPaths.contains(activePath) && this::codeEditor.isInitialized) {
+                        val remaining = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+                        for (rp in remaining) {
+                            val parts = rp.split('/')
+                            if (parts.size > 1) {
+                                var acc = ""
+                                for (i in 0 until parts.size - 1) {
+                                    acc = if (acc.isEmpty()) parts[i] else "$acc/${parts[i]}"
+                                    projectFolders.add(acc)
+                                }
+                            }
+                        }
+                        if (deletedPaths.contains(activePath)) {
+                            val fallback = remaining.firstOrNull()
+                            if (fallback != null) {
+                                openFile(fallback)
+                            } else {
+                                activePath = ""
+                                if (this::codeEditor.isInitialized) {
+                                    suppressWatcher = true
+                                    codeEditor.setText("")
+                                    suppressWatcher = false
+                                    updateLineNumbers()
+                                }
+                            }
+                        } else if (activePath.isNotEmpty() && changedPaths.contains(activePath) && this::codeEditor.isInitialized) {
                             val updated = NativeCore.nativeReadFile(activePath)
                             val sel = codeEditor.selectionStart.coerceIn(0, updated.length)
+                            suppressWatcher = true
                             codeEditor.setText(updated)
                             codeEditor.setSelection(sel)
+                            suppressWatcher = false
                             updateLineNumbers()
                             scheduleSyntaxHighlight()
                         }
-                        Toast.makeText(this@MainActivity, "Sync folder HP: $changedCount file diperbarui", Toast.LENGTH_SHORT).show()
+                        renderFileTree()
+                        renderTabs()
+                        val msg = if (delCount > 0) {
+                            "Sync folder HP: $changedCount berubah ($delCount dihapus)"
+                        } else {
+                            "Sync folder HP: $changedCount file diperbarui"
+                        }
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                     } catch (_: Exception) {
                     }
                 }
