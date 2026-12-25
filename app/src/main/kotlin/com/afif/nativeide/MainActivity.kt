@@ -164,6 +164,8 @@ class MainActivity : Activity(), LifecycleOwner {
     private lateinit var webPreviewModal: FrameLayout
     private lateinit var webPreviewView: WebView
     private lateinit var webPreviewBackBtn: FrameLayout
+    private lateinit var webPreviewReloadBtn: FrameLayout
+    private var pendingWebPermRequest: android.webkit.PermissionRequest? = null
     private var logToWebConsole: ((String, String, String) -> Unit)? = null
     private lateinit var webPreviewDragBtn: FrameLayout
     private val webPreviewAutoHideRunnable = Runnable {
@@ -383,6 +385,26 @@ class MainActivity : Activity(), LifecycleOwner {
         } catch (e: Exception) {
             val err = JSONObject().put("ok", false).put("error", e.message ?: "ERROR").toString()
             wv.post { wv.evaluateJavascript("if (window.onFilePicked) window.onFilePicked($err);", null) }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4102) {
+            val req = pendingWebPermRequest
+            pendingWebPermRequest = null
+            if (req != null) {
+                val allowed = mutableListOf<String>()
+                for (res in req.resources) {
+                    if (res == android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE &&
+                        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    ) allowed.add(res)
+                    else if (res == android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE &&
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    ) allowed.add(res)
+                }
+                if (allowed.isNotEmpty()) req.grant(allowed.toTypedArray()) else req.deny()
+            }
         }
     }
 
@@ -1182,6 +1204,7 @@ class MainActivity : Activity(), LifecycleOwner {
                         val item = arr.optJSONObject(j) ?: continue
                         if (item.optString("id") != projId) next.put(item)
                     }
+                    try { File(filesDir, "web_static/${projId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}").deleteRecursively() } catch (_: Exception) {}
                     saveProjects(next)
                     homeProjectCount.text = next.length().toString()
                     renderSavedProjectsList()
@@ -2350,6 +2373,9 @@ class MainActivity : Activity(), LifecycleOwner {
         dirtyPaths.remove(activePath)
         renderTabs()
         updateHistoryIcons()
+        if (activeTemplateId == "web") {
+            try { NativeCore.nativeTriggerReload() } catch (_: Throwable) {}
+        }
         if (!silent) Toast.makeText(this, "Tersimpan di Rust Core", Toast.LENGTH_SHORT).show()
     }
 
@@ -3896,6 +3922,7 @@ class MainActivity : Activity(), LifecycleOwner {
         val changedPaths = mutableListOf<String>()
         val deletedPaths = mutableListOf<String>()
         val seenInSaf = mutableSetOf<String>()
+        val seenBinaryInSaf = mutableSetOf<String>()
         val discoveredFolders = mutableSetOf<String>()
         var rootQueried = false
         try {
@@ -3926,8 +3953,25 @@ class MainActivity : Activity(), LifecycleOwner {
                         val mime = c.getString(2) ?: ""
                         val size = if (c.isNull(3)) -1L else c.getLong(3)
                         val relPath = if (prefix.isEmpty()) name else "$prefix/$name"
-                        if (shouldSkipSafPath(relPath)) continue
                         val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                        if (shouldSkipSafPath(relPath)) {
+                            val lower = relPath.lowercase()
+                            val isWebAsset = listOf(".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".ttf", ".otf", ".woff", ".woff2", ".wasm", ".mp3", ".wav", ".ogg").any { lower.endsWith(it) }
+                            val inIgnoredDir = relPath.split('/').any { it == ".git" || it == "build" || it == "target" || it == ".gradle" || it == "node_modules" }
+                            if (isWebAsset && !inIgnoredDir && size in 0..(10L * 1024L * 1024L)) {
+                                seenBinaryInSaf.add(relPath)
+                                try {
+                                    val dest = File(webStaticDir(), relPath)
+                                    dest.parentFile?.mkdirs()
+                                    if (!dest.exists() || dest.length() != size) {
+                                        contentResolver.openInputStream(childUri)?.use { input ->
+                                            dest.outputStream().use { out -> input.copyTo(out) }
+                                        }
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                            continue
+                        }
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                             discoveredFolders.add(relPath)
                             walk(childUri, relPath)
@@ -3965,6 +4009,19 @@ class MainActivity : Activity(), LifecycleOwner {
             walk(rootUri, "")
 
             if (rootQueried) {
+                try {
+                    val sDir = webStaticDir()
+                    sDir.walkBottomUp().forEach { f ->
+                        if (f.isFile) {
+                            val rel = f.relativeTo(sDir).path.replace('\\', '/')
+                            if (!seenBinaryInSaf.contains(rel)) {
+                                f.delete()
+                            }
+                        } else if (f != sDir && f.listFiles()?.isEmpty() == true) {
+                            f.delete()
+                        }
+                    }
+                } catch (_: Exception) {}
                 for (fp in existingSet) {
                     if (!shouldSkipSafPath(fp) && !seenInSaf.contains(fp)) {
                         if (NativeCore.nativeDeleteFile(fp)) {
@@ -3977,6 +4034,9 @@ class MainActivity : Activity(), LifecycleOwner {
 
             if (changedCount > 0) {
                 persistAllFilesToSavedProject()
+                if (activeTemplateId == "web") {
+                    try { NativeCore.nativeTriggerReload() } catch (_: Throwable) {}
+                }
                 val delCount = deletedPaths.size
                 uiHandler.post {
                     try {
@@ -4213,6 +4273,10 @@ class MainActivity : Activity(), LifecycleOwner {
         webPreviewBackBtn.animate().cancel()
         webPreviewBackBtn.alpha = 1f
         webPreviewBackBtn.visibility = View.VISIBLE
+        if (::webPreviewReloadBtn.isInitialized) {
+            webPreviewReloadBtn.alpha = 1f
+            webPreviewReloadBtn.visibility = View.VISIBLE
+        }
     }
 
     private fun closeWebLivePreview() {
@@ -4293,6 +4357,37 @@ class MainActivity : Activity(), LifecycleOwner {
                             });
                             return origSend.apply(this, arguments);
                           };
+                          // #2: Tangkap semua resource (<script>, <link>, <img>, .wasm, font, dll.)
+                          function reportPerfEntry(e){
+                            try {
+                              if (!e || e.initiatorType === "fetch" || e.initiatorType === "xmlhttprequest") return;
+                              if ((e.name || "").indexOf("__ide_events") >= 0) return;
+                              var st = (typeof e.responseStatus === "number" && e.responseStatus > 0) ? e.responseStatus : (e.transferSize > 0 || e.decodedBodySize > 0 ? 200 : 0);
+                              report(e.name, "GET", st, e.initiatorType || "res", e.transferSize || e.decodedBodySize || 0, e.duration || 0);
+                            } catch(_){}
+                          }
+                          if (window.PerformanceObserver) {
+                            try {
+                              var po = new PerformanceObserver(function(list){
+                                list.getEntries().forEach(reportPerfEntry);
+                              });
+                              po.observe({ type: "resource", buffered: true });
+                            } catch(_) {
+                              try { (performance.getEntriesByType("resource") || []).forEach(reportPerfEntry); } catch(__){}
+                            }
+                          } else if (performance && performance.getEntriesByType) {
+                            try { performance.getEntriesByType("resource").forEach(reportPerfEntry); } catch(_){}
+                          }
+                          // #4: Live Reload otomatis via SSE saat file disimpan / sync SAF / edit MCP
+                          if (!window.__ideSseHooked && window.EventSource && location.hostname === "127.0.0.1") {
+                            window.__ideSseHooked = true;
+                            try {
+                              var es = new EventSource("/__ide_events");
+                              es.onmessage = function(ev){
+                                if (ev && ev.data === "reload") location.reload();
+                              };
+                            } catch(_){}
+                          }
                         })();
                     """.trimIndent()
                     view?.evaluateJavascript(hook, null)
@@ -4322,6 +4417,26 @@ class MainActivity : Activity(), LifecycleOwner {
             webPreviewBackBtn,
             FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START).apply {
                 leftMargin = dp(14)
+                topMargin = dp(14)
+            }
+        )
+        webPreviewReloadBtn = FrameLayout(this).apply {
+            background = roundedBox(Color.parseColor("#CC111318"), Color.parseColor("#33FFFFFF"), 999, 1)
+            elevation = dp(12).toFloat()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (::webPreviewView.isInitialized) webPreviewView.reload()
+            }
+        }
+        webPreviewReloadBtn.addView(
+            VectorIconView(this, "refresh", Color.WHITE),
+            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+        )
+        webPreviewModal.addView(
+            webPreviewReloadBtn,
+            FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START).apply {
+                leftMargin = dp(62)
                 topMargin = dp(14)
             }
         )
@@ -4738,9 +4853,11 @@ class MainActivity : Activity(), LifecycleOwner {
                             ) needed.add(Manifest.permission.RECORD_AUDIO)
                         }
                         if (needed.isNotEmpty()) {
+                            pendingWebPermRequest = request
                             requestPermissions(needed.toTypedArray(), 4102)
+                        } else {
+                            request.grant(request.resources)
                         }
-                        request.grant(request.resources)
                     } catch (_: Exception) {
                         request.deny()
                     }
@@ -4798,8 +4915,32 @@ class MainActivity : Activity(), LifecycleOwner {
         )
     }
 
+    private fun webStaticDir(): File {
+        val id = activeProjectId.ifBlank { "default" }.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return File(filesDir, "web_static/$id").apply { mkdirs() }
+    }
+
     private fun renderWebPreviewContent() {
         saveCurrentFile(silent = true)
+        if (activeTemplateId == "web") {
+            try {
+                NativeCore.nativeSetServerRoot(webStaticDir().absolutePath)
+            } catch (_: Throwable) {}
+            val started = try { NativeCore.nativeStartServer(8080) } catch (_: Throwable) { false }
+            if (started) {
+                val lanIp = try {
+                    java.net.NetworkInterface.getNetworkInterfaces().toList()
+                        .flatMap { it.inetAddresses.toList() }
+                        .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
+                        ?.hostAddress ?: "127.0.0.1"
+                } catch (_: Exception) { "127.0.0.1" }
+                webPreviewView.loadUrl("http://127.0.0.1:8080/")
+                logToWebConsole?.invoke("LOG", "Server HTTP lokal aktif (Rust):", "")
+                logToWebConsole?.invoke("LOG", "Local: http://127.0.0.1:8080/", "")
+                logToWebConsole?.invoke("LOG", "LAN  : http://$lanIp:8080/", "")
+                return
+            }
+        }
         val allFiles = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
         var html = NativeCore.nativeReadFile(allFiles.firstOrNull { it.endsWith("index.html") } ?: "index.html")
         if (html.isBlank()) html = "<html><body><h3>index.html kosong</h3></body></html>"
@@ -4824,22 +4965,6 @@ class MainActivity : Activity(), LifecycleOwner {
                 html.replace(Regex("</body>", RegexOption.IGNORE_CASE)) { "<script>$jsSb</script></body>" }
             } else {
                 "$html<script>$jsSb</script>"
-            }
-        }
-        if (activeTemplateId == "web") {
-            val started = try { NativeCore.nativeStartServer(8080) } catch (_: Throwable) { false }
-            if (started) {
-                val lanIp = try {
-                    java.net.NetworkInterface.getNetworkInterfaces().toList()
-                        .flatMap { it.inetAddresses.toList() }
-                        .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
-                        ?.hostAddress ?: "127.0.0.1"
-                } catch (_: Exception) { "127.0.0.1" }
-                webPreviewView.loadUrl("http://127.0.0.1:8080/")
-                logToWebConsole?.invoke("LOG", "Server HTTP lokal aktif (Rust):", "")
-                logToWebConsole?.invoke("LOG", "Local: http://127.0.0.1:8080/", "")
-                logToWebConsole?.invoke("LOG", "LAN  : http://$lanIp:8080/", "")
-                return
             }
         }
         webPreviewView.loadDataWithBaseURL("https://preview.local/", html, "text/html", "UTF-8", null)
@@ -4969,6 +5094,16 @@ class VectorIconView(context: Context, private val kind: String, color: Int) : V
                 p.lineTo(w * 0.2f, h * 0.5f)
                 p.lineTo(w * 0.48f, h * 0.78f)
                 canvas.drawPath(p, paint)
+            }
+            "refresh" -> {
+                paint.strokeWidth = (w * 0.12f).coerceAtLeast(2.6f)
+                val oval = android.graphics.RectF(w * 0.20f, h * 0.20f, w * 0.80f, h * 0.80f)
+                canvas.drawArc(oval, -50f, 290f, false, paint)
+                val arrow = Path()
+                arrow.moveTo(w * 0.62f, h * 0.14f)
+                arrow.lineTo(w * 0.78f, h * 0.26f)
+                arrow.lineTo(w * 0.60f, h * 0.36f)
+                canvas.drawPath(arrow, paint)
             }
             "folder" -> {
                 val p = Path()
