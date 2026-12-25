@@ -4169,6 +4169,7 @@ class MainActivity : Activity(), LifecycleOwner {
         if (::webPreviewModal.isInitialized) {
             webPreviewModal.visibility = View.GONE
         }
+        try { NativeCore.nativeStopServer() } catch (_: Throwable) {}
     }
 
     private fun buildWebPreviewModal() {
@@ -4185,6 +4186,7 @@ class MainActivity : Activity(), LifecycleOwner {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
+            settings.mediaPlaybackRequiresUserGesture = false
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
@@ -4671,6 +4673,28 @@ class MainActivity : Activity(), LifecycleOwner {
         }
 
         webPreviewView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
+                uiHandler.post {
+                    try {
+                        val needed = mutableListOf<String>()
+                        for (res in request.resources) {
+                            if (res == android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE &&
+                                checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                            ) needed.add(Manifest.permission.CAMERA)
+                            if (res == android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE &&
+                                checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                            ) needed.add(Manifest.permission.RECORD_AUDIO)
+                        }
+                        if (needed.isNotEmpty()) {
+                            requestPermissions(needed.toTypedArray(), 4102)
+                        }
+                        request.grant(request.resources)
+                    } catch (_: Exception) {
+                        request.deny()
+                    }
+                }
+            }
+
             override fun onConsoleMessage(cm: android.webkit.ConsoleMessage): Boolean {
                 val msg = cm.message() ?: ""
                 if (msg.startsWith("__IDE_NET__:")) {
@@ -4748,6 +4772,20 @@ class MainActivity : Activity(), LifecycleOwner {
                 html.replace(Regex("</body>", RegexOption.IGNORE_CASE)) { "<script>$jsSb</script></body>" }
             } else {
                 "$html<script>$jsSb</script>"
+            }
+        }
+        if (activeTemplateId == "web") {
+            val started = try { NativeCore.nativeStartServer(8080) } catch (_: Throwable) { false }
+            if (started) {
+                val lanIp = try {
+                    java.net.NetworkInterface.getNetworkInterfaces().toList()
+                        .flatMap { it.inetAddresses.toList() }
+                        .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
+                        ?.hostAddress ?: "127.0.0.1"
+                } catch (_: Exception) { "127.0.0.1" }
+                webPreviewView.loadUrl("http://127.0.0.1:8080/")
+                Toast.makeText(this@MainActivity, "Server HTTP lokal aktif: http://$lanIp:8080", Toast.LENGTH_LONG).show()
+                return
             }
         }
         webPreviewView.loadDataWithBaseURL("https://preview.local/", html, "text/html", "UTF-8", null)
