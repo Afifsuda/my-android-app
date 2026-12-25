@@ -16,7 +16,9 @@ object NativeCore {
     external fun nativeCreateFile(path: String): Boolean
     external fun nativeDeleteFile(path: String): Boolean
     external fun nativeClearFiles(): Boolean
+    external fun nativeSetServerRoot(path: String): Boolean
     external fun nativeStartServer(port: Int): Boolean
+    external fun nativeTriggerReload(): Boolean
     external fun nativeStopServer(): Boolean
     external fun nativeUndo(path: String): String
     external fun nativeRedo(path: String): String
