@@ -164,6 +164,7 @@ class MainActivity : Activity(), LifecycleOwner {
     private lateinit var webPreviewModal: FrameLayout
     private lateinit var webPreviewView: WebView
     private lateinit var webPreviewBackBtn: FrameLayout
+    private var logToWebConsole: ((String, String, String) -> Unit)? = null
     private lateinit var webPreviewDragBtn: FrameLayout
     private val webPreviewAutoHideRunnable = Runnable {
         if (::webPreviewBackBtn.isInitialized && webPreviewBackBtn.visibility == View.VISIBLE) {
@@ -4660,6 +4661,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 if (activeDevTab == "console") renderConsoleRows()
             }
         }
+        logToWebConsole = { lvl, msg, loc -> appendConsoleLine(lvl, msg, loc) }
 
         consoleRunBtn.setOnClickListener {
             val code = consoleInput.text.toString().trim()
@@ -4784,7 +4786,9 @@ class MainActivity : Activity(), LifecycleOwner {
                         ?.hostAddress ?: "127.0.0.1"
                 } catch (_: Exception) { "127.0.0.1" }
                 webPreviewView.loadUrl("http://127.0.0.1:8080/")
-                Toast.makeText(this@MainActivity, "Server HTTP lokal aktif: http://$lanIp:8080", Toast.LENGTH_LONG).show()
+                logToWebConsole?.invoke("LOG", "Server HTTP lokal aktif (Rust):", "")
+                logToWebConsole?.invoke("LOG", "Local: http://127.0.0.1:8080/", "")
+                logToWebConsole?.invoke("LOG", "LAN  : http://$lanIp:8080/", "")
                 return
             }
         }
