@@ -167,6 +167,8 @@ class MainActivity : Activity(), LifecycleOwner {
     private lateinit var webPreviewReloadBtn: FrameLayout
     private var pendingWebPermRequest: android.webkit.PermissionRequest? = null
     private var logToWebConsole: ((String, String, String) -> Unit)? = null
+    private var clearWebConsole: (() -> Unit)? = null
+    private var activePreviewLanIp: String = ""
     private lateinit var webPreviewDragBtn: FrameLayout
     private val webPreviewAutoHideRunnable = Runnable {
         if (::webPreviewBackBtn.isInitialized && webPreviewBackBtn.visibility == View.VISIBLE) {
@@ -4284,6 +4286,8 @@ class MainActivity : Activity(), LifecycleOwner {
         if (::webPreviewModal.isInitialized) {
             webPreviewModal.visibility = View.GONE
         }
+        clearWebConsole?.invoke()
+        activePreviewLanIp = ""
         try { NativeCore.nativeStopServer() } catch (_: Throwable) {}
     }
 
@@ -4303,6 +4307,11 @@ class MainActivity : Activity(), LifecycleOwner {
             settings.allowFileAccess = true
             settings.mediaPlaybackRequiresUserGesture = false
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    clearWebConsole?.invoke()
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     val hook = """
@@ -4391,6 +4400,11 @@ class MainActivity : Activity(), LifecycleOwner {
                         })();
                     """.trimIndent()
                     view?.evaluateJavascript(hook, null)
+                    if (url != null && url.startsWith("http://127.0.0.1:8080") && activePreviewLanIp.isNotEmpty()) {
+                        logToWebConsole?.invoke("LOG", "Server HTTP lokal aktif (Rust):", "")
+                        logToWebConsole?.invoke("LOG", "Local: http://127.0.0.1:8080/", "")
+                        logToWebConsole?.invoke("LOG", "LAN  : http://$activePreviewLanIp:8080/", "")
+                    }
                 }
             }
             addJavascriptInterface(PreviewAndroidBridge(this@MainActivity) { webPreviewView }, "AndroidBridge")
@@ -4426,6 +4440,7 @@ class MainActivity : Activity(), LifecycleOwner {
             isClickable = true
             isFocusable = true
             setOnClickListener {
+                clearWebConsole?.invoke()
                 if (::webPreviewView.isInitialized) webPreviewView.reload()
             }
         }
@@ -4612,6 +4627,18 @@ class MainActivity : Activity(), LifecycleOwner {
             filterViews[key] = pill
             consoleToolbar.addView(pill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
         }
+        val consoleToolbarSpacer = View(this)
+        consoleToolbar.addView(consoleToolbarSpacer, LinearLayout.LayoutParams(0, 1, 1f))
+        val consoleCopyErrBtn = TextView(this).apply {
+            text = "Salin ⚠️"
+            setTextColor(Color.parseColor("#5F6368"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            background = roundedBox(Color.parseColor("#E8EAED"), Color.TRANSPARENT, 6, 0)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            isSingleLine = true
+        }
+        consoleToolbar.addView(consoleCopyErrBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         consoleContainer.addView(consoleToolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)))
         consoleContainer.addView(View(this).apply { setBackgroundColor(Color.parseColor("#DCDCDC")) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
 
@@ -4713,7 +4740,31 @@ class MainActivity : Activity(), LifecycleOwner {
             }
         }
 
+        fun refreshCopyErrBtn() {
+            val errCount = consoleEntries.count { it.level == "ERR" }
+            val wrnCount = consoleEntries.count { it.level == "WRN" }
+            val total = errCount + wrnCount
+            when {
+                errCount > 0 -> {
+                    consoleCopyErrBtn.text = "Salin Err ($total)"
+                    consoleCopyErrBtn.setTextColor(Color.parseColor("#C5221F"))
+                    consoleCopyErrBtn.background = roundedBox(Color.parseColor("#FFF0F0"), Color.parseColor("#F5C2C0"), 6, 1)
+                }
+                wrnCount > 0 -> {
+                    consoleCopyErrBtn.text = "Salin ⚠️ ($total)"
+                    consoleCopyErrBtn.setTextColor(Color.parseColor("#9A6700"))
+                    consoleCopyErrBtn.background = roundedBox(Color.parseColor("#FFFBEB"), Color.parseColor("#F3D999"), 6, 1)
+                }
+                else -> {
+                    consoleCopyErrBtn.text = "Salin ⚠️"
+                    consoleCopyErrBtn.setTextColor(Color.parseColor("#5F6368"))
+                    consoleCopyErrBtn.background = roundedBox(Color.parseColor("#E8EAED"), Color.TRANSPARENT, 6, 0)
+                }
+            }
+        }
+
         fun renderConsoleRows() {
+            refreshCopyErrBtn()
             consoleList.removeAllViews()
             val shown = consoleEntries.filter {
                 activeLogFilter == "ALL" ||
@@ -4819,11 +4870,36 @@ class MainActivity : Activity(), LifecycleOwner {
             netRecDot.background = roundedBox(if (netRecording) Color.parseColor("#EA4335") else Color.parseColor("#9AA0A6"), Color.TRANSPARENT, 999, 0)
         }
 
+        consoleCopyErrBtn.setOnClickListener {
+            val issues = consoleEntries.filter { it.level == "ERR" || it.level == "WRN" }
+            if (issues.isEmpty()) {
+                Toast.makeText(this@MainActivity, "Tidak ada error atau peringatan", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val payload = issues.joinToString("\n") { e ->
+                val loc = if (e.lineInfo.isNotEmpty()) " (${e.lineInfo})" else ""
+                "[${e.level}]$loc ${e.text}"
+            }
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Console Errors", payload))
+            Toast.makeText(this@MainActivity, "${issues.size} error/peringatan disalin", Toast.LENGTH_SHORT).show()
+        }
+
+        fun clearConsoleForNewLoad() {
+            uiHandler.post {
+                consoleEntries.clear()
+                netEntries.clear()
+                renderConsoleRows()
+                renderNetworkRows()
+            }
+        }
+        clearWebConsole = { clearConsoleForNewLoad() }
+
         fun appendConsoleLine(level: String, msg: String, loc: String = "") {
             uiHandler.post {
                 if (consoleEntries.size > 300) consoleEntries.removeAt(0)
                 consoleEntries.add(ConsoleEntry(level, msg, loc))
-                if (activeDevTab == "console") renderConsoleRows()
+                if (activeDevTab == "console") renderConsoleRows() else refreshCopyErrBtn()
             }
         }
         logToWebConsole = { lvl, msg, loc -> appendConsoleLine(lvl, msg, loc) }
@@ -4934,10 +5010,9 @@ class MainActivity : Activity(), LifecycleOwner {
                         .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
                         ?.hostAddress ?: "127.0.0.1"
                 } catch (_: Exception) { "127.0.0.1" }
+                activePreviewLanIp = lanIp
+                clearWebConsole?.invoke()
                 webPreviewView.loadUrl("http://127.0.0.1:8080/")
-                logToWebConsole?.invoke("LOG", "Server HTTP lokal aktif (Rust):", "")
-                logToWebConsole?.invoke("LOG", "Local: http://127.0.0.1:8080/", "")
-                logToWebConsole?.invoke("LOG", "LAN  : http://$lanIp:8080/", "")
                 return
             }
         }
@@ -4967,6 +5042,8 @@ class MainActivity : Activity(), LifecycleOwner {
                 "$html<script>$jsSb</script>"
             }
         }
+        activePreviewLanIp = ""
+        clearWebConsole?.invoke()
         webPreviewView.loadDataWithBaseURL("https://preview.local/", html, "text/html", "UTF-8", null)
     }
 
