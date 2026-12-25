@@ -598,6 +598,60 @@ use std::time::Duration;
 
 static SERVER_RUNNING: AtomicBool = AtomicBool::new(false);
 
+static SERVER_ROOT: OnceLock<Mutex<String>> = OnceLock::new();
+static RELOAD_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn server_root() -> &'static Mutex<String> {
+    SERVER_ROOT.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h1), Some(h2)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((h1 << 4) | h2);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn normalize_url_path(raw: &str) -> String {
+    let no_q = raw.split('?').next().unwrap_or("/").split('#').next().unwrap_or("/");
+    let decoded = percent_decode(no_q);
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in decoded.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                stack.pop();
+            }
+            other => stack.push(other),
+        }
+    }
+    if stack.is_empty() {
+        "index.html".to_string()
+    } else {
+        stack.join("/")
+    }
+}
+
 fn guess_content_type(path: &str) -> &'static str {
     let lower = path.to_lowercase();
     if lower.ends_with(".html") || lower.ends_with(".htm") {
@@ -606,46 +660,193 @@ fn guess_content_type(path: &str) -> &'static str {
         "application/javascript; charset=utf-8"
     } else if lower.ends_with(".css") {
         "text/css; charset=utf-8"
-    } else if lower.ends_with(".json") {
+    } else if lower.ends_with(".json") || lower.ends_with(".map") {
         "application/json; charset=utf-8"
+    } else if lower.ends_with(".xml") {
+        "application/xml; charset=utf-8"
     } else if lower.ends_with(".svg") {
         "image/svg+xml"
     } else if lower.ends_with(".png") {
         "image/png"
     } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
         "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
     } else if lower.ends_with(".wasm") {
         "application/wasm"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else if lower.ends_with(".woff") {
+        "font/woff"
+    } else if lower.ends_with(".ttf") {
+        "font/ttf"
+    } else if lower.ends_with(".otf") {
+        "font/otf"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".ogg") {
+        "audio/ogg"
+    } else if lower.ends_with(".mp4") {
+        "video/mp4"
     } else {
         "text/plain; charset=utf-8"
     }
 }
 
-fn resolve_web_file(req_path: &str) -> Option<(String, String)> {
-    let clean = req_path.split('?').next().unwrap_or("/").trim_start_matches('/');
-    let rel = if clean.is_empty() { "index.html" } else { clean };
-    if rel.contains("..") {
-        return None;
-    }
+fn resolve_web_file_bytes(rel: &str) -> Option<(String, Vec<u8>)> {
     let candidates = [
         rel.to_string(),
         format!("app/src/main/assets/www/{}", rel),
         format!("www/{}", rel),
     ];
-    let guard = state().lock().unwrap();
-    for c in &candidates {
-        if let Some(entry) = guard.files.get(c) {
-            return Some((c.clone(), entry.content.clone()));
+    {
+        let guard = state().lock().unwrap();
+        for c in &candidates {
+            if let Some(entry) = guard.files.get(c) {
+                return Some((c.clone(), entry.content.as_bytes().to_vec()));
+            }
+        }
+        let suffix = format!("/{}", rel);
+        for (k, entry) in &guard.files {
+            if k.ends_with(&suffix) {
+                return Some((k.clone(), entry.content.as_bytes().to_vec()));
+            }
         }
     }
-    // Fallback: cari file yang berakhiran /rel
-    let suffix = format!("/{}", rel);
-    for (k, entry) in &guard.files {
-        if k.ends_with(&suffix) {
-            return Some((k.clone(), entry.content.clone()));
+    // Fallback: file biner/aset statis dari folder web_static (hasil mirror SAF)
+    let root = server_root().lock().unwrap().clone();
+    if !root.is_empty() {
+        let base = std::path::Path::new(&root);
+        let full = base.join(rel);
+        if full.is_file() {
+            if let Ok(bytes) = std::fs::read(&full) {
+                return Some((rel.to_string(), bytes));
+            }
         }
     }
     None
+}
+
+fn resolve_web_file_with_spa(req_path: &str) -> Option<(String, Vec<u8>)> {
+    let rel = normalize_url_path(req_path);
+    if let Some(hit) = resolve_web_file_bytes(&rel) {
+        return Some(hit);
+    }
+    // SPA fallback hanya jika path tidak punya ekstensi file (mis. /about, /dashboard)
+    let last_seg = rel.rsplit('/').next().unwrap_or("");
+    if !last_seg.contains('.') {
+        return resolve_web_file_bytes("index.html");
+    }
+    None
+}
+
+fn read_http_request(stream: &mut std::net::TcpStream) -> Option<String> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 2048];
+    loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 16384 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if buf.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    }
+}
+
+fn handle_http_client(mut stream: std::net::TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(3000)));
+    let req = match read_http_request(&mut stream) {
+        Some(r) => r,
+        None => return,
+    };
+    let first_line = req.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_uppercase();
+    let path = parts.next().unwrap_or("/");
+
+    if path.starts_with("/__ide_events") {
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: keep-alive\r\n\r\nretry: 1000\n\n";
+        if stream.write_all(header.as_bytes()).is_err() {
+            return;
+        }
+        let _ = stream.flush();
+        let mut last_ver = RELOAD_VERSION.load(Ordering::SeqCst);
+        while SERVER_RUNNING.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(250));
+            let cur_ver = RELOAD_VERSION.load(Ordering::SeqCst);
+            if cur_ver != last_ver {
+                last_ver = cur_ver;
+                if stream.write_all(b"data: reload\n\n").is_err() {
+                    break;
+                }
+                if stream.flush().is_err() {
+                    break;
+                }
+            }
+        }
+        return;
+    }
+
+    if method == "OPTIONS" {
+        let header = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(header.as_bytes());
+        let _ = stream.flush();
+        return;
+    }
+
+    if let Some((matched, body)) = resolve_web_file_with_spa(path) {
+        let ct = guess_content_type(&matched);
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+            ct,
+            body.len()
+        );
+        let _ = stream.write_all(header.as_bytes());
+        if method != "HEAD" {
+            let _ = stream.write_all(&body);
+        }
+    } else {
+        let msg = b"404 Not Found";
+        let header = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+            msg.len()
+        );
+        let _ = stream.write_all(header.as_bytes());
+        if method != "HEAD" {
+            let _ = stream.write_all(msg);
+        }
+    }
+    let _ = stream.flush();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeSetServerRoot(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jboolean {
+    let p: String = match env.get_string(&path) {
+        Ok(s) => s.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    *server_root().lock().unwrap() = p;
+    JNI_TRUE
 }
 
 #[no_mangle]
@@ -671,41 +872,12 @@ pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeStartServer(
     thread::spawn(move || {
         while SERVER_RUNNING.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-                    let mut buf = [0u8; 2048];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    if n == 0 {
-                        continue;
-                    }
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let first_line = req.lines().next().unwrap_or("");
-                    let mut parts = first_line.split_whitespace();
-                    let _method = parts.next().unwrap_or("GET");
-                    let path = parts.next().unwrap_or("/");
-
-                    if let Some((matched, body)) = resolve_web_file(path) {
-                        let ct = guess_content_type(&matched);
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-                            ct,
-                            body.len()
-                        );
-                        let _ = stream.write_all(header.as_bytes());
-                        let _ = stream.write_all(body.as_bytes());
-                    } else {
-                        let msg = "404 Not Found";
-                        let header = format!(
-                            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            msg.len(),
-                            msg
-                        );
-                        let _ = stream.write_all(header.as_bytes());
-                    }
-                    let _ = stream.flush();
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    thread::spawn(move || handle_http_client(stream));
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(25));
+                    thread::sleep(Duration::from_millis(20));
                 }
                 Err(_) => {
                     thread::sleep(Duration::from_millis(50));
@@ -714,6 +886,15 @@ pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeStartServer(
         }
     });
 
+    JNI_TRUE
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeTriggerReload(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    RELOAD_VERSION.fetch_add(1, Ordering::SeqCst);
     JNI_TRUE
 }
 
