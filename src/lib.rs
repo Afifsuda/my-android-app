@@ -589,6 +589,143 @@ pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeClearFiles(
     JNI_TRUE
 }
 
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+static SERVER_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn guess_content_type(path: &str) -> &'static str {
+    let lower = path.to_lowercase();
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        "text/html; charset=utf-8"
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if lower.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if lower.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".wasm") {
+        "application/wasm"
+    } else {
+        "text/plain; charset=utf-8"
+    }
+}
+
+fn resolve_web_file(req_path: &str) -> Option<(String, String)> {
+    let clean = req_path.split('?').next().unwrap_or("/").trim_start_matches('/');
+    let rel = if clean.is_empty() { "index.html" } else { clean };
+    if rel.contains("..") {
+        return None;
+    }
+    let candidates = [
+        rel.to_string(),
+        format!("app/src/main/assets/www/{}", rel),
+        format!("www/{}", rel),
+    ];
+    let guard = state().lock().unwrap();
+    for c in &candidates {
+        if let Some(entry) = guard.files.get(c) {
+            return Some((c.clone(), entry.content.clone()));
+        }
+    }
+    // Fallback: cari file yang berakhiran /rel
+    let suffix = format!("/{}", rel);
+    for (k, entry) in &guard.files {
+        if k.ends_with(&suffix) {
+            return Some((k.clone(), entry.content.clone()));
+        }
+    }
+    None
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeStartServer(
+    _env: JNIEnv,
+    _class: JClass,
+    port: jint,
+) -> jboolean {
+    if SERVER_RUNNING.swap(true, Ordering::SeqCst) {
+        return JNI_TRUE;
+    }
+    let p = if port > 0 && port < 65536 { port as u16 } else { 8080 };
+    let addr = format!("0.0.0.0:{}", p);
+    let listener = match TcpListener::bind(&addr) {
+        Ok(l) => l,
+        Err(_) => {
+            SERVER_RUNNING.store(false, Ordering::SeqCst);
+            return JNI_FALSE;
+        }
+    };
+    let _ = listener.set_nonblocking(true);
+
+    thread::spawn(move || {
+        while SERVER_RUNNING.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        continue;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let _method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+
+                    if let Some((matched, body)) = resolve_web_file(path) {
+                        let ct = guess_content_type(&matched);
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                            ct,
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(body.as_bytes());
+                    } else {
+                        let msg = "404 Not Found";
+                        let header = format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            msg.len(),
+                            msg
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                    }
+                    let _ = stream.flush();
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    });
+
+    JNI_TRUE
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_afif_nativeide_NativeCore_nativeStopServer(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    SERVER_RUNNING.store(false, Ordering::SeqCst);
+    JNI_TRUE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
