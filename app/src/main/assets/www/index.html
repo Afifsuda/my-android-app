@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Shader</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141820;
+      touch-action: none;
+      overscroll-behavior: none;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    #look-zone {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: 55%;
+      height: 100%;
+      touch-action: none;
+      z-index: 10;
+    }
+
+    #joy-base {
+      position: fixed;
+      left: 28px;
+      bottom: 28px;
+      width: 112px;
+      height: 112px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      touch-action: none;
+      z-index: 20;
+    }
+    #joy-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 46px;
+      height: 46px;
+      margin-left: -23px;
+      margin-top: -23px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.28);
+      border: 1.5px solid rgba(255, 255, 255, 0.55);
+      pointer-events: none;
+      transform: translate3d(0, 0, 0);
+    }
+
+    #alt-controls {
+      position: fixed;
+      right: 28px;
+      bottom: 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      z-index: 20;
+    }
+    .alt-btn {
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 18px;
+      display: grid;
+      place-items: center;
+      touch-action: none;
+      cursor: pointer;
+    }
+    .alt-btn.active {
+      background: rgba(255, 255, 255, 0.26);
+      border-color: rgba(255, 255, 255, 0.55);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <div id="look-zone"></div>
+  <div id="joy-base"><div id="joy-knob"></div></div>
+  <div id="alt-controls">
+    <div id="btn-up" class="alt-btn">▲</div>
+    <div id="btn-down" class="alt-btn">▼</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gl');
+    const gl = canvas.getContext('webgl2', { antialias: false });
+
+    if (!gl) {
+      document.body.innerHTML = '<p style="color:#fff;font-family:sans-serif;padding:16px">WebGL2 tidak didukung.</p>';
+      throw new Error('WebGL2 unsupported');
+    }
+
+    const vsSource = `#version 300 es
+    precision mediump float;
+    const vec2 POS[3] = vec2[3](
+      vec2(-1.0, -1.0),
+      vec2( 3.0, -1.0),
+      vec2(-1.0,  3.0)
+    );
+    void main() {
+      gl_Position = vec4(POS[gl_VertexID], 0.0, 1.0);
+    }
+    `;
+
+    // Tanpa highp float (bukan 32f): pakai mediump float (16f) + highp int untuk bit-math PCG4D
+    const fsSource = `#version 300 es
+    precision mediump float;
+    precision highp int;
+
+    uniform vec2 uResolution;
+    uniform vec3 uCamPos;
+    uniform vec3 uCamForward;
+    uniform vec3 uCamRight;
+    uniform vec3 uCamUp;
+    uniform uint uFrame;
+
+    out vec4 fragColor;
+
+    // PCG4D (integer 32-bit uint murni, bukan float 32f)
+    uvec4 pcg4d(uvec4 v) {
+      v = v * 1664525u + 1013904223u;
+      v.x += v.y * v.w;
+      v.y += v.z * v.x;
+      v.z += v.x * v.y;
+      v.w += v.y * v.z;
+      v ^= v >> 16u;
+      v.x += v.y * v.w;
+      v.y += v.z * v.x;
+      v.z += v.x * v.y;
+      v.w += v.y * v.z;
+      return v;
+    }
+
+    // Skala aman untuk mediump float (0..2047 -> [0, 1], bebas overflow fp16)
+    float rand01(inout uvec4 rng) {
+      rng = pcg4d(rng);
+      return float(rng.x >> 21u) * (1.0 / 2047.0);
+    }
+
+    // Arah acak hemisphere (cosine-weighted) untuk pantulan path tracing
+    vec3 randomHemisphere(vec3 n, inout uvec4 rng) {
+      float u1 = rand01(rng);
+      float u2 = rand01(rng);
+      float r = sqrt(u1);
+      float phi = 6.28318 * u2;
+
+      vec3 ref = abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+      vec3 t = normalize(cross(ref, n));
+      vec3 b = cross(n, t);
+
+      float x = r * cos(phi);
+      float y = r * sin(phi);
+      float z = sqrt(max(0.0, 1.0 - u1));
+      return normalize(t * x + b * y + n * z);
+    }
+
+    // Analitikal Ray-Plane FINITE (y = planeY, |x| <= halfSize, |z| <= halfSize)
+    float intersectFinitePlane(vec3 ro, vec3 rd, float planeY, float halfSize, out vec3 outNormal) {
+      if (abs(rd.y) < 0.001) return -1.0;
+      float t = (planeY - ro.y) / rd.y;
+      if (t <= 0.005) return -1.0;
+      vec3 p = ro + rd * t;
+      if (abs(p.x) > halfSize || abs(p.z) > halfSize) return -1.0;
+      outNormal = rd.y < 0.0 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, -1.0, 0.0);
+      return t;
+    }
+
+    // Analitikal Ray-Cube (AABB slab method, aman untuk mediump float)
+    float intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax, out vec3 outNormal) {
+      vec3 safeRd = vec3(
+        abs(rd.x) < 0.001 ? (rd.x < 0.0 ? -0.001 : 0.001) : rd.x,
+        abs(rd.y) < 0.001 ? (rd.y < 0.0 ? -0.001 : 0.001) : rd.y,
+        abs(rd.z) < 0.001 ? (rd.z < 0.0 ? -0.001 : 0.001) : rd.z
+      );
+      vec3 invDir = 1.0 / safeRd;
+      vec3 t0 = (bMin - ro) * invDir;
+      vec3 t1 = (bMax - ro) * invDir;
+      vec3 tMin = min(t0, t1);
+      vec3 tMax = max(t0, t1);
+
+      float tNear = max(max(tMin.x, tMin.y), tMin.z);
+      float tFar  = min(min(tMax.x, tMax.y), tMax.z);
+
+      if (tFar < 0.005 || tNear > tFar) return -1.0;
+      float t = (tNear > 0.005) ? tNear : tFar;
+
+      vec3 p = ro + rd * t;
+      vec3 c = 0.5 * (bMin + bMax);
+      vec3 hs = 0.5 * (bMax - bMin);
+      vec3 d = (p - c) / hs;
+      vec3 a = abs(d);
+
+      if (a.x > a.y && a.x > a.z) {
+        outNormal = vec3(d.x > 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+      } else if (a.y > a.z) {
+        outNormal = vec3(0.0, d.y > 0.0 ? 1.0 : -1.0, 0.0);
+      } else {
+        outNormal = vec3(0.0, 0.0, d.z > 0.0 ? 1.0 : -1.0);
+      }
+      return t;
+    }
+
+    vec3 getBoxFaceAlbedo(vec3 n) {
+      if (abs(n.x) > 0.5) {
+        return n.x > 0.0 ? vec3(0.92, 0.34, 0.34) : vec3(0.88, 0.52, 0.24);
+      } else if (abs(n.y) > 0.5) {
+        return n.y > 0.0 ? vec3(0.36, 0.80, 0.52) : vec3(0.24, 0.56, 0.40);
+      } else {
+        return n.z > 0.0 ? vec3(0.32, 0.58, 0.96) : vec3(0.62, 0.42, 0.92);
+      }
+    }
+
+    // Path tracing loop murni analitikal (tanpa SDF, raymarch, atau sumber cahaya langsung)
+    vec3 tracePath(vec3 ro, vec3 rd, inout uvec4 rng) {
+      vec3 boxCenter = vec3(0.0, 0.5, 0.0);
+      vec3 boxHalf   = vec3(0.5);
+      vec3 boxMin    = boxCenter - boxHalf;
+      vec3 boxMax    = boxCenter + boxHalf;
+      float planeHalf = 3.0;
+
+      vec3 throughput = vec3(1.0);
+      vec3 skyColor = vec3(0.72, 0.78, 0.88);
+
+      const int MAX_BOUNCES = 3;
+      for (int b = 0; b < MAX_BOUNCES; b++) {
+        vec3 nPlane;
+        vec3 nBox;
+        float tPlane = intersectFinitePlane(ro, rd, 0.0, planeHalf, nPlane);
+        float tBox   = intersectBox(ro, rd, boxMin, boxMax, nBox);
+
+        float tHit = 1000.0;
+        int hitId = 0;
+        vec3 hitNormal = vec3(0.0, 1.0, 0.0);
+
+        if (tPlane > 0.0 && tPlane < tHit) {
+          tHit = tPlane;
+          hitId = 1;
+          hitNormal = nPlane;
+        }
+        if (tBox > 0.0 && tBox < tHit) {
+          tHit = tBox;
+          hitId = 2;
+          hitNormal = nBox;
+        }
+
+        if (hitId == 0) {
+          return throughput * skyColor;
+        }
+
+        vec3 p = ro + rd * tHit;
+        vec3 albedo;
+        if (hitId == 1) {
+          float check = mod(floor(p.x) + floor(p.z), 2.0);
+          albedo = mix(vec3(0.32, 0.36, 0.42), vec3(0.62, 0.66, 0.72), check);
+        } else {
+          albedo = getBoxFaceAlbedo(hitNormal);
+        }
+
+        throughput *= albedo;
+        ro = p + hitNormal * 0.008;
+        rd = randomHemisphere(hitNormal, rng);
+      }
+
+      return throughput * vec3(0.12, 0.14, 0.18);
+    }
+
+    void main() {
+      vec2 res = uResolution;
+      uvec2 px = uvec2(gl_FragCoord.xy);
+      uvec4 rng = uvec4(px.x, px.y, uFrame, 1u);
+
+      const int SAMPLES = 4;
+      vec3 acc = vec3(0.0);
+
+      for (int s = 0; s < SAMPLES; s++) {
+        vec2 jitter = vec2(rand01(rng), rand01(rng)) - 0.5;
+        vec2 uv = (gl_FragCoord.xy + jitter - 0.5 * res) / min(res.x, res.y);
+        vec3 rd = normalize(uCamForward * 1.45 + uCamRight * uv.x + uCamUp * uv.y);
+        acc += tracePath(uCamPos, rd, rng);
+      }
+
+      vec3 col = acc * (1.0 / float(SAMPLES));
+      fragColor = vec4(col, 1.0);
+    }
+    `;
+
+    function createShader(type, source) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, source);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(s);
+        gl.deleteShader(s);
+        throw new Error(log);
+      }
+      return s;
+    }
+
+    const program = gl.createProgram();
+    gl.attachShader(program, createShader(gl.VERTEX_SHADER, vsSource));
+    gl.attachShader(program, createShader(gl.FRAGMENT_SHADER, fsSource));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program));
+    }
+
+    const uResolution = gl.getUniformLocation(program, 'uResolution');
+    const uCamPos = gl.getUniformLocation(program, 'uCamPos');
+    const uCamForward = gl.getUniformLocation(program, 'uCamForward');
+    const uCamRight = gl.getUniformLocation(program, 'uCamRight');
+    const uCamUp = gl.getUniformLocation(program, 'uCamUp');
+    const uFrame = gl.getUniformLocation(program, 'uFrame');
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.useProgram(program);
+
+    // State drone (tanpa gravitasi)
+    const camPos = [2.4, 1.8, 3.2];
+    let yaw = -2.22;
+    let pitch = -0.32;
+    let frameCount = 0;
+
+    const joyInput = { x: 0, y: 0 };
+    let altInput = 0;
+    const moveSpeed = 3.2;
+
+    function getCameraBasis() {
+      const cp = Math.cos(pitch);
+      const fx = cp * Math.cos(yaw);
+      const fy = Math.sin(pitch);
+      const fz = cp * Math.sin(yaw);
+
+      let rx = -fz;
+      let ry = 0;
+      let rz = fx;
+      const rLen = Math.hypot(rx, rz) || 1;
+      rx /= rLen;
+      rz /= rLen;
+
+      const ux = ry * fz - rz * fy;
+      const uy = rz * fx - rx * fz;
+      const uz = rx * fy - ry * fx;
+
+      return {
+        forward: [fx, fy, fz],
+        right: [rx, ry, rz],
+        up: [ux, uy, uz]
+      };
+    }
+
+    function render() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.floor(canvas.clientWidth * dpr);
+      const h = Math.floor(canvas.clientHeight * dpr);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+
+      const b = getCameraBasis();
+      frameCount = (frameCount + 1) >>> 0;
+
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(uResolution, canvas.width, canvas.height);
+      gl.uniform3f(uCamPos, camPos[0], camPos[1], camPos[2]);
+      gl.uniform3f(uCamForward, b.forward[0], b.forward[1], b.forward[2]);
+      gl.uniform3f(uCamRight, b.right[0], b.right[1], b.right[2]);
+      gl.uniform3f(uCamUp, b.up[0], b.up[1], b.up[2]);
+      gl.uniform1ui(uFrame, frameCount);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    let rafId = 0;
+    let lastTime = 0;
+
+    function isMoving() {
+      return Math.abs(joyInput.x) > 0.001 || Math.abs(joyInput.y) > 0.001 || altInput !== 0;
+    }
+
+    function tick(now) {
+      rafId = 0;
+      const dt = Math.min((now - lastTime) * 0.001, 0.05);
+      lastTime = now;
+
+      if (isMoving()) {
+        const b = getCameraBasis();
+        const fwd = joyInput.y * moveSpeed * dt;
+        const strafe = joyInput.x * moveSpeed * dt;
+        const vert = altInput * moveSpeed * dt;
+
+        camPos[0] += b.forward[0] * fwd + b.right[0] * strafe;
+        camPos[1] += b.forward[1] * fwd + b.right[1] * strafe + vert;
+        camPos[2] += b.forward[2] * fwd + b.right[2] * strafe;
+
+        render();
+        rafId = requestAnimationFrame(tick);
+      } else {
+        render();
+      }
+    }
+
+    function ensureLoop() {
+      if (!rafId) {
+        lastTime = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+    }
+
+    // Joystick kiri
+    const joyBase = document.getElementById('joy-base');
+    const joyKnob = document.getElementById('joy-knob');
+    const maxRadius = 38;
+    let joyPointerId = null;
+
+    function updateJoystick(clientX, clientY) {
+      const rect = joyBase.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxRadius) {
+        dx = (dx / dist) * maxRadius;
+        dy = (dy / dist) * maxRadius;
+      }
+      joyKnob.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      joyInput.x = dx / maxRadius;
+      joyInput.y = -dy / maxRadius;
+      ensureLoop();
+    }
+
+    function resetJoystick() {
+      joyPointerId = null;
+      joyKnob.style.transform = 'translate3d(0, 0, 0)';
+      joyInput.x = 0;
+      joyInput.y = 0;
+    }
+
+    joyBase.addEventListener('pointerdown', (e) => {
+      if (joyPointerId !== null) return;
+      e.preventDefault();
+      joyPointerId = e.pointerId;
+      joyBase.setPointerCapture(e.pointerId);
+      updateJoystick(e.clientX, e.clientY);
+    });
+    joyBase.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== joyPointerId) return;
+      e.preventDefault();
+      updateJoystick(e.clientX, e.clientY);
+    });
+    joyBase.addEventListener('pointerup', (e) => {
+      if (e.pointerId === joyPointerId) resetJoystick();
+    });
+    joyBase.addEventListener('pointercancel', (e) => {
+      if (e.pointerId === joyPointerId) resetJoystick();
+    });
+    joyBase.addEventListener('lostpointercapture', (e) => {
+      if (e.pointerId === joyPointerId) resetJoystick();
+    });
+
+    // Kontrol arah kanan
+    const lookZone = document.getElementById('look-zone');
+    let lookPointerId = null;
+    let lastLookX = 0;
+    let lastLookY = 0;
+    const lookSens = 0.0055;
+
+    lookZone.addEventListener('pointerdown', (e) => {
+      if (lookPointerId !== null) return;
+      e.preventDefault();
+      lookPointerId = e.pointerId;
+      lastLookX = e.clientX;
+      lastLookY = e.clientY;
+      lookZone.setPointerCapture(e.pointerId);
+    });
+    lookZone.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== lookPointerId) return;
+      e.preventDefault();
+      const dx = e.clientX - lastLookX;
+      const dy = e.clientY - lastLookY;
+      lastLookX = e.clientX;
+      lastLookY = e.clientY;
+      yaw += dx * lookSens;
+      pitch = Math.max(-1.48, Math.min(1.48, pitch - dy * lookSens));
+      ensureLoop();
+    });
+    function resetLook(e) {
+      if (e.pointerId === lookPointerId) lookPointerId = null;
+    }
+    lookZone.addEventListener('pointerup', resetLook);
+    lookZone.addEventListener('pointercancel', resetLook);
+    lookZone.addEventListener('lostpointercapture', resetLook);
+
+    // Tombol naik/turun
+    function bindAltButton(el, dir) {
+      let pid = null;
+      const down = (e) => {
+        if (pid !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        pid = e.pointerId;
+        el.setPointerCapture(e.pointerId);
+        el.classList.add('active');
+        altInput = dir;
+        ensureLoop();
+      };
+      const up = (e) => {
+        if (e.pointerId !== pid) return;
+        pid = null;
+        el.classList.remove('active');
+        if (altInput === dir) altInput = 0;
+      };
+      el.addEventListener('pointerdown', down);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+      el.addEventListener('lostpointercapture', up);
+    }
+
+    bindAltButton(document.getElementById('btn-up'), 1);
+    bindAltButton(document.getElementById('btn-down'), -1);
+
+    window.addEventListener('resize', () => ensureLoop());
+    render();
+  </script>
+</body>
+</html>
