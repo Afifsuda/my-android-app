@@ -276,7 +276,7 @@ fn parse_stylesheet(css: &str) -> Vec<CssRule> {
             continue;
         }
 
-        let declarations = body
+        let declarations: Vec<(String, String)> = body
             .split(';')
             .filter_map(|entry| {
                 let (key, value) = entry.split_once(':')?;
@@ -297,7 +297,7 @@ fn parse_stylesheet(css: &str) -> Vec<CssRule> {
 }
 
 fn compute_style(tag: &str, id: &str, classes: &[String], rules: &[CssRule]) -> Vec<(String, String)> {
-    let mut result = Vec::new();
+    let mut result: Vec<(String, String)> = Vec::new();
     for rule in rules {
         if selector_matches(&rule.selector, tag, id, classes) {
             for (key, value) in &rule.declarations {
