@@ -93,31 +93,50 @@
       border-color: rgba(255, 255, 255, 0.55);
     }
 
-    #hud {
+    #fps {
       position: fixed;
       top: 16px;
       left: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      pointer-events: none;
-      z-index: 30;
-    }
-    .badge {
       padding: 5px 10px;
       border-radius: 8px;
       background: rgba(0, 0, 0, 0.45);
       border: 1px solid rgba(255, 255, 255, 0.16);
       color: rgba(255, 255, 255, 0.9);
       font: 600 12px/1.2 monospace;
+      pointer-events: none;
+      z-index: 30;
+    }
+
+    #sun-panel {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: rgba(255, 255, 255, 0.92);
+      font: 600 11px/1.2 monospace;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 150px;
+      z-index: 30;
+      touch-action: auto;
+    }
+    #sun-panel input[type="range"] {
+      width: 100%;
+      accent-color: #f59e0b;
+      cursor: pointer;
     }
   </style>
 </head>
 <body>
   <canvas id="gl"></canvas>
-  <div id="hud">
-    <div id="fps" class="badge">FPS: -- | 10 spp</div>
-    <div id="hdri-status" class="badge">HDRI: mencari .hdr...</div>
+  <div id="fps">FPS: -- | 10 spp</div>
+  <div id="sun-panel">
+    <span id="sun-label">Sun: 24°</span>
+    <input id="sun-slider" type="range" min="-6" max="85" step="1" value="24" />
   </div>
   <div id="look-zone"></div>
   <div id="joy-base"><div id="joy-knob"></div></div>
@@ -147,7 +166,7 @@
     }
     `;
 
-    // Tanpa highp float (bukan 32f): pakai mediump float (16f) + highp int untuk bit-math PCG4D
+    // Tanpa highp float (bukan 32f): mediump float (16f) + highp int untuk bit-math PCG4D
     const fsSource = `#version 300 es
     precision mediump float;
     precision highp int;
@@ -157,9 +176,8 @@
     uniform vec3 uCamForward;
     uniform vec3 uCamRight;
     uniform vec3 uCamUp;
+    uniform vec3 uSunDir;
     uniform uint uFrame;
-    uniform sampler2D uHdriTex;
-    uniform int uHasHdri;
 
     out vec4 fragColor;
 
@@ -178,27 +196,67 @@
       return v;
     }
 
-    // Skala aman untuk mediump float (0..2047 -> [0, 1], bebas overflow fp16)
+    // Skala aman untuk mediump float (0..2047 -> [0, 1])
     float rand01(inout uvec4 rng) {
       rng = pcg4d(rng);
       return float(rng.x >> 21u) * (1.0 / 2047.0);
     }
 
-    // Decode HDRI Radiance RGBE dari tekstur RGBA8 (tanpa tekstur 32f)
-    vec3 sampleHDRI(vec3 dir) {
-      if (uHasHdri == 0) {
-        return vec3(0.72, 0.78, 0.88);
+    // =========================================================================
+    // Physically-Based Procedural Sky & Sun (Single-Scattering Rayleigh + Mie)
+    // Aman untuk mediump float (tanpa if kasar, warna bergantung sudut matahari)
+    // =========================================================================
+    vec3 samplePhysicalSky(vec3 rd, vec3 sunDir) {
+      float cosTheta = dot(rd, sunDir);
+      float muV = max(rd.y, 0.02);
+      float muS = max(sunDir.y, 0.0);
+
+      // Koefisien hamburan Rayleigh relatif (R, G, B) -> biru paling kuat terhambur
+      vec3 betaR = vec3(0.22, 0.54, 1.32);
+
+      // Aproksimasi ketebalan optik atmosfer (air mass) berdasarkan sudut zenith
+      float airView = 1.0 / (muV + 0.14);
+      float airSun  = 1.0 / (muS + 0.11);
+
+      // Transmittance Beer-Lambert: otomatis jadi oranye/merah saat matahari rendah
+      vec3 sunTransmittance = exp(-betaR * airSun * 0.42);
+      vec3 viewAtten        = exp(-betaR * airView * 0.24);
+
+      // Rayleigh phase function: P_R(mu) = 3/(16*pi) * (1 + mu^2)
+      float phaseR = 0.05968 * (1.0 + cosTheta * cosTheta) * 16.0;
+
+      // Mie phase function (Henyey-Greenstein, g = 0.78) untuk halo/aureole matahari
+      float g = 0.78;
+      float g2 = g * g;
+      float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
+      float phaseM = 0.07958 * (1.0 - g2) / (denom * sqrt(denom));
+
+      // Kontribusi hamburan langit
+      vec3 rayleigh = betaR * (1.0 - viewAtten) * phaseR * mix(vec3(0.35, 0.42, 0.60), vec3(1.0), clamp(sunDir.y * 2.2 + 0.2, 0.0, 1.0));
+      vec3 mie      = vec3(1.0, 0.96, 0.88) * sunTransmittance * phaseM * 0.55;
+
+      // Piringan matahari fisik dengan limb darkening (halus, tanpa garis tegas kasar)
+      float sunCos = smoothstep(0.9982, 0.9994, cosTheta);
+      float limb = sqrt(max(0.0, (cosTheta - 0.9982) / 0.0018));
+      vec3 sunDisk = sunTransmittance * sunCos * (0.45 + 0.55 * limb) * 14.0;
+
+      // Padam halus saat matahari di bawah cakrawala
+      float dayFactor = smoothstep(-0.14, 0.08, sunDir.y);
+      vec3 nightSky = vec3(0.015, 0.022, 0.045);
+
+      vec3 sky = nightSky + (rayleigh + mie + sunDisk) * dayFactor;
+
+      // Di bawah horizon: pantulan tanah ambient mengikuti warna langit/matahari
+      if (rd.y < 0.0) {
+        vec3 horizonTint = mix(vec3(0.04, 0.045, 0.06), vec3(0.28, 0.30, 0.34) * (0.35 + 0.65 * sunTransmittance), dayFactor);
+        float blend = smoothstep(0.0, -0.25, rd.y);
+        sky = mix(sky, horizonTint, blend);
       }
-      float u = atan(dir.z, dir.x) * 0.15915 + 0.5;
-      float v = acos(clamp(dir.y, -1.0, 1.0)) * 0.31831;
-      vec4 rgbe = texture(uHdriTex, vec2(u, v));
-      if (rgbe.a <= 0.001) return vec3(0.0);
-      float e = floor(rgbe.a * 255.0 + 0.5) - 128.0;
-      float scale = exp2(clamp(e, -16.0, 6.0));
-      return clamp(rgbe.rgb * scale, vec3(0.0), vec3(16.0));
+
+      return clamp(sky, vec3(0.0), vec3(20.0));
     }
 
-    // Arah acak hemisphere (cosine-weighted) untuk pantulan path tracing
+    // Arah acak hemisphere (cosine-weighted)
     vec3 randomHemisphere(vec3 n, inout uvec4 rng) {
       float u1 = rand01(rng);
       float u2 = rand01(rng);
@@ -271,8 +329,8 @@
       }
     }
 
-    // Path tracing loop murni analitikal (tanpa SDF, raymarch, atau sumber cahaya langsung)
-    vec3 tracePath(vec3 ro, vec3 rd, inout uvec4 rng) {
+    // Path tracing loop murni analitikal dengan langit & matahari fisik
+    vec3 tracePath(vec3 ro, vec3 rd, vec3 sunDir, inout uvec4 rng) {
       vec3 boxCenter = vec3(0.0, 0.5, 0.0);
       vec3 boxHalf   = vec3(0.5);
       vec3 boxMin    = boxCenter - boxHalf;
@@ -304,7 +362,7 @@
         }
 
         if (hitId == 0) {
-          return throughput * sampleHDRI(rd);
+          return throughput * samplePhysicalSky(rd, sunDir);
         }
 
         vec3 p = ro + rd * tHit;
@@ -336,15 +394,13 @@
         vec2 jitter = vec2(rand01(rng), rand01(rng)) - 0.5;
         vec2 uv = (gl_FragCoord.xy + jitter - 0.5 * res) / min(res.x, res.y);
         vec3 rd = normalize(uCamForward * 1.45 + uCamRight * uv.x + uCamUp * uv.y);
-        acc += tracePath(uCamPos, rd, rng);
+        acc += tracePath(uCamPos, rd, uSunDir, rng);
       }
 
       vec3 col = acc * (1.0 / float(SAMPLES));
-      // Tone mapping sederhana agar rentang HDRI tidak pecah putih
-      if (uHasHdri == 1) {
-        col = col / (col + vec3(1.0));
-        col = pow(max(col, vec3(0.0)), vec3(0.4545));
-      }
+      // Tone mapping Reinhard + koreksi gamma sRGB
+      col = col / (col + vec3(1.0));
+      col = pow(max(col, vec3(0.0)), vec3(0.4545));
       fragColor = vec4(col, 1.0);
     }
     `;
@@ -374,156 +430,35 @@
     const uCamForward = gl.getUniformLocation(program, 'uCamForward');
     const uCamRight = gl.getUniformLocation(program, 'uCamRight');
     const uCamUp = gl.getUniformLocation(program, 'uCamUp');
+    const uSunDir = gl.getUniformLocation(program, 'uSunDir');
     const uFrame = gl.getUniformLocation(program, 'uFrame');
-    const uHdriTex = gl.getUniformLocation(program, 'uHdriTex');
-    const uHasHdri = gl.getUniformLocation(program, 'uHasHdri');
 
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     gl.useProgram(program);
 
-    // Tekstur placeholder 1x1 untuk slot HDRI
-    const hdriTex = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, hdriTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
-    gl.uniform1i(uHdriTex, 0);
-    let hasHdri = 0;
+    // State matahari (elevasi bisa digeser langsung lewat slider)
+    const sunAzim = -0.68;
+    let sunElevDeg = 24;
+    const sunSlider = document.getElementById('sun-slider');
+    const sunLabel = document.getElementById('sun-label');
 
-    // Parser Radiance .hdr (RGBE) murni JS -> Uint8Array RGBA8 (tanpa 32f / library)
-    function parseHDR(buffer) {
-      const bytes = new Uint8Array(buffer);
-      let pos = 0;
-
-      function readLine() {
-        let s = '';
-        while (pos < bytes.length) {
-          const c = bytes[pos++];
-          if (c === 10) break;
-          if (c !== 13) s += String.fromCharCode(c);
-        }
-        return s;
-      }
-
-      let width = 0;
-      let height = 0;
-      let line = '';
-      // Baca header sampai baris kosong
-      while (pos < bytes.length) {
-        line = readLine();
-        if (line === '') break;
-      }
-      // Baca baris resolusi (-Y height +X width)
-      const resLine = readLine();
-      const match = resLine.match(/-Y\s+(\d+)\s+\+X\s+(\d+)/i);
-      if (!match) throw new Error('Header resolusi .hdr tidak didukung: ' + resLine);
-      height = parseInt(match[1], 10);
-      width = parseInt(match[2], 10);
-
-      const data = new Uint8Array(width * height * 4);
-      const scanline = new Uint8Array(width * 4);
-
-      for (let y = 0; y < height; y++) {
-        if (pos + 4 > bytes.length) break;
-        const b0 = bytes[pos];
-        const b1 = bytes[pos + 1];
-        const b2 = bytes[pos + 2];
-        const b3 = bytes[pos + 3];
-
-        // Cek apakah RLE modern
-        if (b0 === 2 && b1 === 2 && ((b2 << 8) | b3) === width && width >= 8 && width <= 0x7fff) {
-          pos += 4;
-          for (let ch = 0; ch < 4; ch++) {
-            let x = 0;
-            while (x < width && pos < bytes.length) {
-              const count = bytes[pos++];
-              if (count > 128) {
-                const run = count - 128;
-                const val = bytes[pos++];
-                for (let k = 0; k < run && x < width; k++, x++) {
-                  scanline[x * 4 + ch] = val;
-                }
-              } else {
-                for (let k = 0; k < count && x < width; k++, x++) {
-                  scanline[x * 4 + ch] = bytes[pos++];
-                }
-              }
-            }
-          }
-          data.set(scanline, y * width * 4);
-        } else {
-          // Uncompressed RGBE scanline
-          const rowLen = width * 4;
-          data.set(bytes.subarray(pos, pos + rowLen), y * rowLen);
-          pos += rowLen;
-        }
-      }
-
-      return { width, height, data };
+    function getSunDir() {
+      const el = (sunElevDeg * Math.PI) / 180;
+      const ce = Math.cos(el);
+      return [ce * Math.cos(sunAzim), Math.sin(el), ce * Math.sin(sunAzim)];
     }
 
-    const hdriStatusEl = document.getElementById('hdri-status');
-
-    async function loadAutoHDRI() {
-      const candidates = [];
-
-      // 1. Cari otomatis file .hdr di folder yang sama lewat GitHub API repo
-      try {
-        const apiUrl = 'https://api.github.com/repos/Afifsuda/my-android-app/contents/app/src/main/assets/www?ref=shader';
-        const res = await fetch(apiUrl);
-        if (res.ok) {
-          const items = await res.json();
-          if (Array.isArray(items)) {
-            for (const item of items) {
-              if (item.type === 'file' && /\.hdr$/i.test(item.name)) {
-                candidates.push({
-                  name: item.name,
-                  urls: ['./' + encodeURIComponent(item.name), item.download_url]
-                });
-              }
-            }
-          }
-        }
-      } catch (_) {}
-
-      // 2. Fallback nama umum di folder lokal
-      for (const name of ['env.hdr', 'hdri.hdr', 'sky.hdr']) {
-        candidates.push({ name, urls: ['./' + name] });
-      }
-
-      for (const cand of candidates) {
-        for (const url of cand.urls) {
-          if (!url) continue;
-          try {
-            const resp = await fetch(url);
-            if (!resp.ok) continue;
-            const buf = await resp.arrayBuffer();
-            const hdr = parseHDR(buf);
-
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, hdriTex);
-            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, hdr.width, hdr.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, hdr.data);
-
-            hasHdri = 1;
-            hdriStatusEl.textContent = `HDRI: ${cand.name} (${hdr.width}x${hdr.height})`;
-            ensureLoop();
-            return;
-          } catch (_) {}
-        }
-      }
-
-      hdriStatusEl.textContent = 'HDRI: tidak ditemukan (.hdr)';
-    }
+    sunSlider.addEventListener('input', () => {
+      sunElevDeg = parseFloat(sunSlider.value);
+      sunLabel.textContent = `Sun: ${sunElevDeg}°`;
+      ensureLoop();
+    });
 
     // State drone (tanpa gravitasi)
     const camPos = [2.4, 1.8, 3.2];
     let yaw = -2.22;
-    let pitch = -0.32;
+    let pitch = -0.26;
     let frameCount = 0;
 
     const joyInput = { x: 0, y: 0 };
@@ -579,6 +514,7 @@
       }
 
       const b = getCameraBasis();
+      const s = getSunDir();
       frameCount = (frameCount + 1) >>> 0;
 
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -587,8 +523,8 @@
       gl.uniform3f(uCamForward, b.forward[0], b.forward[1], b.forward[2]);
       gl.uniform3f(uCamRight, b.right[0], b.right[1], b.right[2]);
       gl.uniform3f(uCamUp, b.up[0], b.up[1], b.up[2]);
+      gl.uniform3f(uSunDir, s[0], s[1], s[2]);
       gl.uniform1ui(uFrame, frameCount);
-      gl.uniform1i(uHasHdri, hasHdri);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       updateFps(performance.now());
     }
@@ -744,7 +680,6 @@
 
     window.addEventListener('resize', () => ensureLoop());
     render();
-    loadAutoHDRI();
   </script>
 </body>
 </html>
