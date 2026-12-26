@@ -1,0 +1,11 @@
+[package]
+name = "cctvrumah"
+version = "0.1.0"
+edition = "2021"
+description = "Cctvrumah Linux desktop application powered by GTK3 and WebKitGTK"
+license = "MIT"
+
+[dependencies]
+gio = "0.18"
+gtk = "0.18"
+webkit2gtk = "2.0"

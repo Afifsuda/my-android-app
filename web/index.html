@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Cctvrumah</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">◉</span>
+        <div>
+          <h1>Cctvrumah</h1>
+          <p>Linux desktop workspace</p>
+        </div>
+      </div>
+      <span class="runtime"><span class="dot"></span> GTK · WebKitGTK</span>
+    </header>
+
+    <section class="welcome">
+      <p class="eyebrow">DESKTOP RUNTIME</p>
+      <h2>Fondasi Linux siap.</h2>
+      <p class="intro">Antarmuka web berjalan di dalam aplikasi desktop GTK dengan mesin WebKitGTK. Modul CCTV dan layanan native Linux dapat ditambahkan di atas fondasi ini.</p>
+      <div class="actions">
+        <button id="check-btn" type="button">Periksa runtime</button>
+        <button id="info-btn" type="button" class="secondary">Info perangkat</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">STATUS</p>
+          <h3>Diagnostik aplikasi</h3>
+        </div>
+        <span class="status-pill" id="status-pill">Menunggu</span>
+      </div>
+      <p id="status" class="status-text">Aplikasi berhasil memuat antarmuka.</p>
+      <pre id="device-info" class="info" hidden></pre>
+    </section>
+
+    <footer> Cctvrumah <span>•</span> Linux x86_64 </footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
