@@ -120,6 +120,8 @@ class MainActivity : Activity(), LifecycleOwner {
     private val KEY_MCP_CONFIG = "ide_mcp_config_v1"
     private val KEY_MCP_DEVICE_ID = "ide_mcp_device_id_v1"
     @Volatile private var mcpPollingActive = false
+    @Volatile private var mcpAppInForeground = true
+    @Volatile private var mcpLastActivityAt = 0L
     @Volatile private var mcpStatusText = "Nonaktif"
     @Volatile private var mcpOnlineText = "-"
     @Volatile private var mcpLastSyncSeq = 0L
@@ -282,6 +284,8 @@ class MainActivity : Activity(), LifecycleOwner {
     override fun onResume() {
         super.onResume()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        mcpAppInForeground = true
+        mcpLastActivityAt = System.currentTimeMillis()
         if (this::editorScreen.isInitialized && editorScreen.visibility == View.VISIBLE && activeTreeUriStr.isNotEmpty()) {
             syncFromSafAsync(showToast = false)
         }
@@ -294,6 +298,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 persistAllFilesToSavedProject()
             }
         } catch (_: Exception) {}
+        mcpAppInForeground = false
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         super.onPause()
     }
@@ -328,8 +333,9 @@ class MainActivity : Activity(), LifecycleOwner {
         buildStartMenu()
         buildEditorScreen()
 
-        // Selalu mulai di Start Menu step 0 (Home)
-        showStartMenuStep("home")
+        // Jika sudah ada projek tersimpan, langsung buka daftar projek terbaru
+        val initialStep = if (loadProjects().length() > 0) "open" else "home"
+        showStartMenuStep(initialStep)
     }
 
     @Suppress("DEPRECATION")
@@ -575,6 +581,8 @@ class MainActivity : Activity(), LifecycleOwner {
         val isWide = resources.configuration.screenWidthDp >= 640
         val btnGrid = LinearLayout(this).apply {
             orientation = if (isWide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
 
         // Card: Buat Projek
@@ -583,6 +591,8 @@ class MainActivity : Activity(), LifecycleOwner {
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBox(accentBlueSoft(), accentBlueBorder(), 12, 1)
             setPadding(dp(10), dp(10), dp(10), dp(10))
+            elevation = dp(4).toFloat()
+            attachFloatPressFeedback(this, 4f)
             setOnClickListener { showStartMenuStep("templates") }
         }
         val plusIcon = FrameLayout(this).apply {
@@ -615,6 +625,8 @@ class MainActivity : Activity(), LifecycleOwner {
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBox(bgSubtle(), borderColor(), 12, 1)
             setPadding(dp(10), dp(10), dp(10), dp(10))
+            elevation = dp(4).toFloat()
+            attachFloatPressFeedback(this, 4f)
             setOnClickListener { showStartMenuStep("open") }
         }
         val folderIcon = FrameLayout(this).apply {
@@ -682,7 +694,7 @@ class MainActivity : Activity(), LifecycleOwner {
             visibility = View.GONE
         }
 
-        stepOpenView.addView(buildStepHeader("Buka Projek", null) {
+        stepOpenView.addView(buildStepHeader("Projek Terbaru", "Belum lama ini disimpan") {
             showStartMenuStep("home")
         })
 
@@ -703,6 +715,8 @@ class MainActivity : Activity(), LifecycleOwner {
         stepTemplatesView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            clipChildren = false
+            clipToPadding = false
         }
 
         stepTemplatesView.addView(
@@ -712,8 +726,16 @@ class MainActivity : Activity(), LifecycleOwner {
         )
 
         // 2x2 Grid for Umum, Flutter, Rust, Web
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+        }
 
         val mainFour = templates.take(4)
         row1.addView(buildTemplateTile(mainFour[0]), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
@@ -752,6 +774,8 @@ class MainActivity : Activity(), LifecycleOwner {
             gravity = Gravity.CENTER
             background = roundedBox(bgSubtle(), borderColor(), 12, 1)
             setPadding(dp(8), dp(10), dp(8), dp(10))
+            elevation = dp(5).toFloat()
+            attachFloatPressFeedback(this, 5f)
             setOnClickListener { openTemplateConfig(tpl) }
 
             addView(buildTemplateIconView(tpl.id, 36))
@@ -778,6 +802,8 @@ class MainActivity : Activity(), LifecycleOwner {
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBox(accentIndigoSoft(), accentIndigoBorder(), 12, 1)
             setPadding(dp(12), dp(10), dp(12), dp(10))
+            elevation = dp(5).toFloat()
+            attachFloatPressFeedback(this, 5f)
             setOnClickListener { openTemplateConfig(tpl) }
 
             val badge = buildTemplateIconView(tpl.id, 28)
@@ -980,14 +1006,62 @@ class MainActivity : Activity(), LifecycleOwner {
         return row
     }
 
+    private fun attachFloatPressFeedback(view: View, baseElevationDp: Float) {
+        val baseElev = dp(baseElevationDp.toInt()).toFloat()
+        val pressedElev = dp((baseElevationDp * 0.4f).toInt().coerceAtLeast(1)).toFloat()
+        view.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate()
+                        .scaleX(0.96f)
+                        .scaleY(0.96f)
+                        .translationZ(pressedElev - baseElev)
+                        .setDuration(110L)
+                        .start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .translationZ(0f)
+                        .setDuration(160L)
+                        .start()
+                }
+            }
+            false
+        }
+    }
+
     private fun showStartMenuStep(step: String) {
         currentStartStep = step
         startScreen.visibility = View.VISIBLE
         editorScreen.visibility = View.GONE
-        stepHomeView.visibility = if (step == "home") View.VISIBLE else View.GONE
-        stepOpenView.visibility = if (step == "open") View.VISIBLE else View.GONE
-        stepTemplatesView.visibility = if (step == "templates") View.VISIBLE else View.GONE
-        stepConfigView.visibility = if (step == "config") View.VISIBLE else View.GONE
+
+        val target = when (step) {
+            "open" -> stepOpenView
+            "templates" -> stepTemplatesView
+            "config" -> stepConfigView
+            else -> stepHomeView
+        }
+
+        listOf(stepHomeView, stepOpenView, stepTemplatesView, stepConfigView).forEach { v ->
+            v.animate().cancel()
+            if (v === target) {
+                v.alpha = 0f
+                v.translationY = dp(10).toFloat()
+                v.visibility = View.VISIBLE
+                v.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(210L)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator())
+                    .start()
+            } else {
+                v.visibility = View.GONE
+                v.alpha = 1f
+                v.translationY = 0f
+            }
+        }
 
         if (step == "home") {
             homeProjectCount.text = loadProjects().length().toString()
@@ -3661,6 +3735,7 @@ class MainActivity : Activity(), LifecycleOwner {
                         }
                         val syncArr = obj.optJSONArray("syncEvents")
                         if (mcpLastSyncSeq > 0L && syncArr != null && syncArr.length() > 0) {
+                            mcpLastActivityAt = System.currentTimeMillis()
                             var maxSeq = mcpLastSyncSeq
                             for (i in 0 until syncArr.length()) {
                                 val ev = syncArr.optJSONObject(i) ?: continue
@@ -3684,6 +3759,7 @@ class MainActivity : Activity(), LifecycleOwner {
                             val toolName = call.optString("name", "")
                             val toolArgs = call.optJSONObject("arguments") ?: JSONObject()
                             if (callId.isNotEmpty() && toolName.isNotEmpty()) {
+                                mcpLastActivityAt = System.currentTimeMillis()
                                 setMcpStatus("Menjalankan: $toolName")
                                 val (ok, text) = executeMcpTool(toolName, toolArgs)
                                 mcpLastError = if (!ok) "[$toolName] ${text.take(160)}" else ""
@@ -3712,8 +3788,15 @@ class MainActivity : Activity(), LifecycleOwner {
                         setMcpStatus("Putus, mencoba lagi...")
                     }
                 }
+                val idleMs = System.currentTimeMillis() - mcpLastActivityAt
+                val nextDelayMs = when {
+                    !mcpAppInForeground -> 12000L
+                    idleMs < 30_000L -> 1500L
+                    idleMs < 120_000L -> 4000L
+                    else -> 10000L
+                }
                 try {
-                    Thread.sleep(1500L)
+                    Thread.sleep(nextDelayMs)
                 } catch (_: InterruptedException) {
                     break
                 }
