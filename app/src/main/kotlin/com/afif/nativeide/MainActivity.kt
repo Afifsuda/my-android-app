@@ -117,6 +117,23 @@ class MainActivity : Activity(), LifecycleOwner {
     private val KEY_GH_SYNC_CACHE = "ide_github_sync_cache_v1"
     private val REQ_PICK_FOLDER = 1042
     private val KEY_PROJECTS = "ide_projects_v1"
+    private val KEY_MCP_CONFIG = "ide_mcp_config_v1"
+    private val KEY_MCP_DEVICE_ID = "ide_mcp_device_id_v1"
+    @Volatile private var mcpPollingActive = false
+    @Volatile private var mcpStatusText = "Nonaktif"
+    @Volatile private var mcpOnlineText = "-"
+    @Volatile private var mcpLastSyncSeq = 0L
+    @Volatile private var mcpLastError = ""
+    private val mcpWebConsoleLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private lateinit var mcpUrlInput: EditText
+    private lateinit var mcpTokenInput: EditText
+    private lateinit var mcpDeviceNameInput: EditText
+    private lateinit var mcpProjectIdInput: EditText
+    private lateinit var mcpDeviceIdLabel: TextView
+    private lateinit var mcpOnlineLabel: TextView
+    private lateinit var mcpToggleBtn: TextView
+    private lateinit var mcpStatusLabel: TextView
+    private var mcpPollThread: Thread? = null
 
     private val templates = listOf(
         TemplateDef("kotlin", "Umum", "Kotlin", "main", "MyAndroidApp", "com.example.app", "projects/umum", "#2563EB"),
@@ -287,6 +304,7 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     override fun onDestroy() {
+        stopMcpPolling()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         super.onDestroy()
     }
@@ -2820,6 +2838,116 @@ class MainActivity : Activity(), LifecycleOwner {
         }
         card.addView(safSyncBtn, lpMatchWrap(0, 0, 0, 8))
 
+        // MCP AI Server (Cloudflare D1 Relay)
+        val mcpDivider = View(this).apply {
+            setBackgroundColor(borderColor())
+        }
+        card.addView(mcpDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            setMargins(0, dp(2), 0, dp(10))
+        })
+        card.addView(makeFieldLabel("MCP AI Relay", "(Cloudflare D1)"), lpMatchWrap(0, 0, 0, 6))
+        mcpUrlInput = makeInput("https://kotlinrustide-mcp.xxx.workers.dev", mono = true)
+        card.addView(mcpUrlInput, lpMatchWrap(0, 0, 0, 6))
+
+        val mcpTokRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        var mcpTokVisible = false
+        mcpTokenInput = makeInput("MCP_TOKEN rahasia", mono = true).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            typeface = monoFont
+        }
+        val toggleMcpTokBtn = TextView(this).apply {
+            text = "Lihat"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textBody())
+            background = roundedBox(if (isDark) Color.parseColor("#373E47") else Color.parseColor("#F1F5F9"), borderColor(), 8, 1)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            setOnClickListener {
+                mcpTokVisible = !mcpTokVisible
+                val sel = mcpTokenInput.selectionEnd.coerceAtLeast(0)
+                mcpTokenInput.inputType = if (mcpTokVisible) {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                mcpTokenInput.typeface = monoFont
+                mcpTokenInput.setSelection(sel.coerceIn(0, mcpTokenInput.text.length))
+                text = if (mcpTokVisible) "Tutup" else "Lihat"
+            }
+        }
+        mcpTokRow.addView(mcpTokenInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        mcpTokRow.addView(toggleMcpTokBtn)
+        card.addView(mcpTokRow, lpMatchWrap(0, 0, 0, 6))
+
+        mcpDeviceNameInput = makeInput("Nama HP (misal: HP Utama / HP Kamera)")
+        card.addView(mcpDeviceNameInput, lpMatchWrap(0, 0, 0, 6))
+
+        mcpProjectIdInput = makeInput("ID Project Sync (misal: rumah-cam)", mono = true)
+        card.addView(mcpProjectIdInput, lpMatchWrap(0, 0, 0, 4))
+
+        mcpDeviceIdLabel = TextView(this).apply {
+            text = "ID Perangkat: -"
+            textSize = 10f
+            typeface = monoFont
+            setTextColor(textMuted())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        card.addView(mcpDeviceIdLabel, lpMatchWrap(0, 0, 0, 4))
+
+        mcpOnlineLabel = TextView(this).apply {
+            text = "Online: -"
+            textSize = 10f
+            setTextColor(textMuted())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        card.addView(mcpOnlineLabel, lpMatchWrap(0, 0, 0, 8))
+
+        val mcpCtrlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        mcpStatusLabel = TextView(this).apply {
+            text = "Status: Nonaktif"
+            textSize = 10.5f
+            setTextColor(textMuted())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        mcpToggleBtn = TextView(this).apply {
+            text = "MCP: OFF"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            background = roundedBox(bgSubtle(), borderColor(), 999, 1)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener {
+                val u = mcpUrlInput.text.toString().trim().trimEnd('/')
+                val t = mcpTokenInput.text.toString().trim()
+                val dName = mcpDeviceNameInput.text.toString().trim()
+                val pId = mcpProjectIdInput.text.toString().trim()
+                saveMcpConfig(u, t, dName, pId)
+                if (mcpPollingActive) {
+                    stopMcpPolling()
+                    Toast.makeText(this@MainActivity, "MCP dimatikan", Toast.LENGTH_SHORT).show()
+                } else {
+                    if (u.isEmpty() || t.isEmpty()) {
+                        Toast.makeText(this@MainActivity, "Isi Worker URL & MCP Token dulu", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    startMcpPolling()
+                    Toast.makeText(this@MainActivity, "MCP diaktifkan", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        mcpCtrlRow.addView(mcpStatusLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        mcpCtrlRow.addView(mcpToggleBtn)
+        card.addView(mcpCtrlRow, lpMatchWrap(0, 0, 0, 10))
+
         // Reset ke Template Bawaan
         val resetBtn = TextView(this).apply {
             text = "Reset ke Template Bawaan"
@@ -2860,6 +2988,109 @@ class MainActivity : Activity(), LifecycleOwner {
         ))
     }
 
+    private data class McpConfig(
+        val url: String,
+        val token: String,
+        val deviceId: String,
+        val deviceName: String,
+        val projectId: String
+    )
+
+    private fun getOrCreateMcpDeviceId(): String {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_MCP_DEVICE_ID, "")?.trim() ?: ""
+        if (existing.isNotEmpty()) return existing
+        val gen = "hp-" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        prefs.edit().putString(KEY_MCP_DEVICE_ID, gen).apply()
+        return gen
+    }
+
+    private fun normalizeSyncProjectId(raw: String): String {
+        val cleaned = raw.trim().lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-')
+        return if (cleaned.isNotEmpty()) cleaned else "default-project"
+    }
+
+    private fun loadMcpConfig(): McpConfig {
+        val deviceId = getOrCreateMcpDeviceId()
+        val defaultName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "HP Android"
+        val defaultProj = normalizeSyncProjectId(activeProjectName.ifBlank { activeTemplateId })
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_MCP_CONFIG, "{}") ?: "{}"
+        return try {
+            val o = JSONObject(raw)
+            McpConfig(
+                url = o.optString("url", "").trim().trimEnd('/'),
+                token = SecureTokenStore.decrypt(o.optString("token", "")).trim(),
+                deviceId = deviceId,
+                deviceName = o.optString("deviceName", "").trim().ifEmpty { defaultName },
+                projectId = o.optString("projectId", "").trim().ifEmpty { defaultProj }
+            )
+        } catch (_: Exception) {
+            McpConfig("", "", deviceId, defaultName, defaultProj)
+        }
+    }
+
+    private fun saveMcpConfig(url: String, token: String, deviceName: String = "", projectId: String = "") {
+        val current = loadMcpConfig()
+        val cleanUrl = url.trim().trimEnd('/')
+        val cleanToken = token.trim()
+        val cleanName = deviceName.trim().ifEmpty { current.deviceName }
+        val cleanProj = normalizeSyncProjectId(projectId.ifBlank { current.projectId })
+        val o = JSONObject().apply {
+            put("url", cleanUrl)
+            put("token", SecureTokenStore.encrypt(cleanToken))
+            put("deviceName", cleanName)
+            put("projectId", cleanProj)
+        }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_MCP_CONFIG, o.toString()).apply()
+    }
+
+    private fun refreshMcpUi() {
+        if (!::mcpToggleBtn.isInitialized || !::mcpStatusLabel.isInitialized) return
+        mcpStatusLabel.text = "Status: $mcpStatusText"
+        if (::mcpOnlineLabel.isInitialized) {
+            mcpOnlineLabel.text = "Online: $mcpOnlineText"
+        }
+        if (mcpPollingActive) {
+            mcpToggleBtn.text = "MCP: ON"
+            mcpToggleBtn.setTextColor(Color.WHITE)
+            mcpToggleBtn.background = roundedBox(Color.parseColor("#059669"), Color.TRANSPARENT, 999, 0)
+        } else {
+            mcpToggleBtn.text = "MCP: OFF"
+            mcpToggleBtn.setTextColor(textPrimary())
+            mcpToggleBtn.background = roundedBox(bgSubtle(), borderColor(), 999, 1)
+        }
+    }
+
+    private fun setMcpStatus(status: String) {
+        mcpStatusText = status
+        uiHandler.post { refreshMcpUi() }
+    }
+
+    private fun mcpHttpRequest(urlStr: String, method: String, token: String, bodyJson: String? = null): Pair<Int, String> {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 8000
+            readTimeout = 10000
+            setRequestProperty("Authorization", "Bearer $token")
+            if (bodyJson != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+        return try {
+            if (bodyJson != null) {
+                conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            code to resp
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun ensureFoldersForPath(path: String) {
         val parts = path.split('/')
         if (parts.size > 1) {
@@ -2894,12 +3125,631 @@ class MainActivity : Activity(), LifecycleOwner {
         }
     }
 
+    private fun executeMcpTool(name: String, args: JSONObject): Pair<Boolean, String> {
+        return try {
+            when (name) {
+                "get_project_info" -> {
+                    val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+                    val info = JSONObject()
+                        .put("appName", activeProjectName)
+                        .put("template", activeTemplateId)
+                        .put("packageName", activePackageName)
+                        .put("branch", activeBranch)
+                        .put("activePath", activePath)
+                        .put("fileCount", files.size)
+                        .put("deviceId", loadMcpConfig().deviceId)
+                        .put("deviceName", loadMcpConfig().deviceName)
+                        .put("projectId", loadMcpConfig().projectId)
+                        .put("onlineDevices", mcpOnlineText)
+                    true to info.toString(2)
+                }
+                "export_snapshot" -> {
+                    val paths = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+                    val filesObj = JSONObject()
+                    for (fp in paths) {
+                        filesObj.put(fp, NativeCore.nativeReadFile(fp))
+                    }
+                    val snap = JSONObject()
+                        .put("deviceId", loadMcpConfig().deviceId)
+                        .put("deviceName", loadMcpConfig().deviceName)
+                        .put("projectId", loadMcpConfig().projectId)
+                        .put("fileCount", paths.size)
+                        .put("files", filesObj)
+                    true to snap.toString()
+                }
+                "import_snapshot" -> {
+                    val filesObj = args.optJSONObject("files") ?: return false to "Parameter files kosong."
+                    val mirrorDelete = args.optBoolean("mirrorDelete", false)
+                    val incomingPaths = mutableSetOf<String>()
+                    val keys = filesObj.keys()
+                    var written = 0
+                    while (keys.hasNext()) {
+                        val path = keys.next().trim().trimStart('/')
+                        if (path.isEmpty() || path.contains("..")) continue
+                        val content = filesObj.optString(path, "")
+                        NativeCore.nativeCreateFile(path)
+                        if (NativeCore.nativeWriteFile(path, content)) {
+                            incomingPaths.add(path)
+                            written++
+                            if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, content)
+                        }
+                    }
+                    var deleted = 0
+                    if (mirrorDelete) {
+                        val existing = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+                        for (ep in existing) {
+                            if (ep !in incomingPaths) {
+                                if (NativeCore.nativeDeleteFile(ep)) {
+                                    deleted++
+                                    if (activeTreeUriStr.isNotEmpty()) deletePathFromSaf(ep)
+                                }
+                            }
+                        }
+                    }
+                    persistAllFilesToSavedProject()
+                    uiHandler.post {
+                        for (p in incomingPaths) {
+                            ensureFoldersForPath(p)
+                            dirtyPaths.remove(p)
+                            if (activePath == p && ::codeEditor.isInitialized) {
+                                suppressWatcher = true
+                                codeEditor.setText(filesObj.optString(p, ""))
+                                suppressWatcher = false
+                                updateLineNumbers()
+                                scheduleSyntaxHighlight()
+                            }
+                        }
+                        if (mirrorDelete && activePath !in incomingPaths) {
+                            val fallback = NativeCore.nativeGetFileList().lines().firstOrNull { it.isNotBlank() }
+                            if (fallback != null) openFile(fallback)
+                        }
+                        renderTabs()
+                        renderFileTree()
+                    }
+                    true to "Snapshot diterima: $written file ditulis, $deleted file dihapus."
+                }
+                "sync_saf" -> {
+                    val dir = args.optString("direction", "push").trim().lowercase()
+                    if (activeTreeUriStr.isEmpty()) {
+                        false to "Belum ada folder SAF yang terhubung di project ini."
+                    } else if (dir == "pull") {
+                        val n = syncFromSafBlocking(activeTreeUriStr, showToast = false)
+                        true to "Pull SAF selesai ($n perubahan)."
+                    } else {
+                        syncAllFilesToSaf(activeTreeUriStr)
+                        true to "Push semua file ke folder SAF selesai."
+                    }
+                }
+                "reset_to_template" -> {
+                    uiHandler.post { resetProjectToTemplateDefault() }
+                    true to "Reset ke template bawaan + sync SAF dijadwalkan untuk ${activeTemplateId}."
+                }
+                "list_files" -> {
+                    val list = NativeCore.nativeGetFileList().trim()
+                    true to if (list.isEmpty()) "(tidak ada file)" else list
+                }
+                "read_file_lines" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    val content = NativeCore.nativeReadFile(path)
+                    val lines = content.split('\n')
+                    val total = lines.size
+                    val startLine = args.optInt("start_line", 1).coerceIn(1, maxOf(1, total))
+                    val endLine = args.optInt("end_line", minOf(total, startLine + 199)).coerceIn(startLine, maxOf(startLine, total))
+                    val sb = StringBuilder()
+                    sb.append("# ").append(path).append(" (baris ").append(startLine).append('-').append(endLine).append(" dari ").append(total).append(")\n")
+                    for (ln in startLine..endLine) {
+                        sb.append(ln).append(": ").append(lines[ln - 1]).append('\n')
+                    }
+                    true to sb.toString()
+                }
+                "get_file_outline" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    val content = NativeCore.nativeReadFile(path)
+                    val lines = content.split('\n')
+                    val pattern = Regex("^\\s*(?:(?:private|public|internal|protected|override|suspend|export|async|static)\\s+)*(?:fun|class|interface|object|data\\s+class|fn|struct|enum|impl|function|const\\s+\\w+\\s*=\\s*(?:async\\s*)?\\(|let\\s+\\w+\\s*=\\s*(?:async\\s*)?\\(|<section\\b|<div\\s+id=|<script\\b|<style\\b|//\\s*===+)")
+                    val sb = StringBuilder()
+                    sb.append("# Outline ").append(path).append(" (total ").append(lines.size).append(" baris)\n")
+                    var count = 0
+                    for (i in lines.indices) {
+                        val line = lines[i]
+                        if (pattern.containsMatchIn(line)) {
+                            sb.append("L").append(i + 1).append(": ").append(line.trim().take(110)).append('\n')
+                            count++
+                            if (count >= 250) {
+                                sb.append("... (dipotong di 250 simbol)\n")
+                                break
+                            }
+                        }
+                    }
+                    if (count == 0) sb.append("(tidak ada simbol utama terdeteksi — gunakan read_file_lines)")
+                    true to sb.toString()
+                }
+                "patch_file", "edit_file" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    val oldText = args.optString("old_text", "")
+                    val newText = args.optString("new_text", "")
+                    val replaceAll = args.optBoolean("replace_all", false)
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    if (oldText.isEmpty()) return false to "old_text wajib diisi."
+                    val content = NativeCore.nativeReadFile(path)
+                    if (!content.contains(oldText)) return false to "old_text tidak ditemukan di $path."
+                    var occurrences = 0
+                    var searchIdx = 0
+                    while (true) {
+                        val found = content.indexOf(oldText, searchIdx)
+                        if (found < 0) break
+                        occurrences++
+                        searchIdx = found + oldText.length
+                    }
+                    if (occurrences > 1 && !replaceAll) {
+                        return false to "old_text cocok di $occurrences lokasi di $path. Tambahkan konteks baris lebih panjang atau set replace_all=true."
+                    }
+                    val updated = if (replaceAll) content.replace(oldText, newText) else content.replaceFirst(oldText, newText)
+                    val ok = NativeCore.nativeWriteFile(path, updated)
+                    if (!ok) return false to "Gagal menulis perubahan ke $path."
+                    persistAllFilesToSavedProject()
+                    if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, updated)
+                    uiHandler.post {
+                        dirtyPaths.remove(path)
+                        if (activePath == path && ::codeEditor.isInitialized) {
+                            suppressWatcher = true
+                            codeEditor.setText(updated)
+                            suppressWatcher = false
+                            updateLineNumbers()
+                            scheduleSyntaxHighlight()
+                        }
+                        renderFileTree()
+                        renderTabs()
+                    }
+                    val replacedCount = if (replaceAll) occurrences else 1
+                    true to "Berhasil edit $path ($replacedCount bagian diganti, ${oldText.length} -> ${newText.length} chars)."
+                }
+                "replace_lines" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    val startLine = args.optInt("start_line", 0)
+                    val endLine = args.optInt("end_line", 0)
+                    val newContent = args.optString("new_content", "")
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    val lines = NativeCore.nativeReadFile(path).split('\n').toMutableList()
+                    if (startLine < 1 || endLine < startLine || endLine > lines.size) {
+                        return false to "Rentang baris tidak valid ($startLine-$endLine dari ${lines.size})."
+                    }
+                    val replacement = if (newContent.isEmpty()) emptyList() else newContent.split('\n')
+                    for (i in endLine downTo startLine) lines.removeAt(i - 1)
+                    lines.addAll(startLine - 1, replacement)
+                    val updated = lines.joinToString("\n")
+                    val ok = NativeCore.nativeWriteFile(path, updated)
+                    if (!ok) return false to "Gagal menulis ke $path."
+                    persistAllFilesToSavedProject()
+                    if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, updated)
+                    uiHandler.post {
+                        dirtyPaths.remove(path)
+                        if (activePath == path && ::codeEditor.isInitialized) {
+                            suppressWatcher = true
+                            codeEditor.setText(updated)
+                            suppressWatcher = false
+                            updateLineNumbers()
+                            scheduleSyntaxHighlight()
+                        }
+                        renderFileTree()
+                        renderTabs()
+                    }
+                    true to "Baris $startLine-$endLine di $path diganti (${replacement.size} baris baru, total ${lines.size} baris)."
+                }
+                "insert_lines" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    val afterLine = args.optInt("after_line", 0)
+                    val contentToInsert = args.optString("content", "")
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    val lines = NativeCore.nativeReadFile(path).split('\n').toMutableList()
+                    val pos = afterLine.coerceIn(0, lines.size)
+                    val toAdd = contentToInsert.split('\n')
+                    lines.addAll(pos, toAdd)
+                    val updated = lines.joinToString("\n")
+                    val ok = NativeCore.nativeWriteFile(path, updated)
+                    if (!ok) return false to "Gagal menyisipkan baris ke $path."
+                    persistAllFilesToSavedProject()
+                    if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, updated)
+                    uiHandler.post {
+                        dirtyPaths.remove(path)
+                        if (activePath == path && ::codeEditor.isInitialized) {
+                            suppressWatcher = true
+                            codeEditor.setText(updated)
+                            suppressWatcher = false
+                            updateLineNumbers()
+                            scheduleSyntaxHighlight()
+                        }
+                        renderFileTree()
+                        renderTabs()
+                    }
+                    true to "Berhasil menyisipkan ${toAdd.size} baris setelah baris $pos di $path (total ${lines.size} baris)."
+                }
+                "get_web_console" -> {
+                    val limit = args.optInt("limit", 100).coerceIn(1, 300)
+                    val clear = args.optBoolean("clear", false)
+                    val snapshot = synchronized(mcpWebConsoleLogs) {
+                        val copy = mcpWebConsoleLogs.takeLast(limit).toList()
+                        if (clear) mcpWebConsoleLogs.clear()
+                        copy
+                    }
+                    if (snapshot.isEmpty()) {
+                        true to "(console preview kosong — buka Live Preview dulu atau jalankan open_preview)"
+                    } else {
+                        true to snapshot.joinToString("\n")
+                    }
+                }
+                "open_preview" -> {
+                    val reload = args.optBoolean("reload", true)
+                    uiHandler.post {
+                        if (::webPreviewModal.isInitialized && webPreviewModal.visibility == View.VISIBLE && reload) {
+                            renderWebPreviewContent()
+                        } else {
+                            openWebLivePreview()
+                        }
+                    }
+                    true to "Web Live Preview dibuka${if (reload) " & direload" else ""}."
+                }
+                "eval_preview_js" -> {
+                    val code = args.optString("code", "").trim()
+                    if (code.isEmpty()) return false to "Parameter code wajib diisi."
+                    if (!::webPreviewView.isInitialized) return false to "Live Preview belum pernah dibuka. Jalankan open_preview dulu."
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    var evalResult = "undefined"
+                    uiHandler.post {
+                        try {
+                            webPreviewView.evaluateJavascript(code) { res ->
+                                evalResult = res ?: "undefined"
+                                latch.countDown()
+                            }
+                        } catch (e: Exception) {
+                            evalResult = "ERROR: ${e.message}"
+                            latch.countDown()
+                        }
+                    }
+                    val ok = latch.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                    if (!ok) false to "Timeout evaluasi JS di Live Preview." else true to evalResult
+                }
+                "get_file_hashes" -> {
+                    val paths = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }.sorted()
+                    val hashes = JSONObject()
+                    val md = java.security.MessageDigest.getInstance("SHA-256")
+                    for (fp in paths) {
+                        val bytes = NativeCore.nativeReadFile(fp).toByteArray(Charsets.UTF_8)
+                        md.reset()
+                        val digest = md.digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
+                        hashes.put(fp, digest)
+                    }
+                    val out = JSONObject()
+                        .put("deviceId", loadMcpConfig().deviceId)
+                        .put("deviceName", loadMcpConfig().deviceName)
+                        .put("projectId", loadMcpConfig().projectId)
+                        .put("fileCount", paths.size)
+                        .put("hashes", hashes)
+                    true to out.toString()
+                }
+                "read_file" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    val content = NativeCore.nativeReadFile(path)
+                    true to content
+                }
+                "write_file" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    val content = args.optString("content", "")
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    NativeCore.nativeCreateFile(path)
+                    val ok = NativeCore.nativeWriteFile(path, content)
+                    if (!ok) return false to "Gagal menulis file: $path"
+                    persistAllFilesToSavedProject()
+                    if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, content)
+                    uiHandler.post {
+                        ensureFoldersForPath(path)
+                        dirtyPaths.remove(path)
+                        if (activePath == path && ::codeEditor.isInitialized) {
+                            suppressWatcher = true
+                            codeEditor.setText(content)
+                            suppressWatcher = false
+                            updateLineNumbers()
+                            scheduleSyntaxHighlight()
+                        }
+                        renderFileTree()
+                        renderTabs()
+                    }
+                    true to "File $path berhasil disimpan (${content.length} chars)."
+                }
+                "create_file" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    val content = args.optString("content", "")
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    NativeCore.nativeCreateFile(path)
+                    NativeCore.nativeWriteFile(path, content)
+                    persistAllFilesToSavedProject()
+                    if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, content)
+                    uiHandler.post {
+                        ensureFoldersForPath(path)
+                        renderFileTree()
+                        renderTabs()
+                    }
+                    true to "File baru $path berhasil dibuat."
+                }
+                "delete_file" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    val ok = NativeCore.nativeDeleteFile(path)
+                    if (ok) {
+                        if (activeTreeUriStr.isNotEmpty()) deletePathFromSaf(path)
+                        persistAllFilesToSavedProject()
+                    }
+                    uiHandler.post {
+                        dirtyPaths.remove(path)
+                        openTabs.remove(path)
+                        if (activePath == path) {
+                            val fallback = NativeCore.nativeGetFileList().lines().firstOrNull { it.isNotBlank() }
+                            if (fallback != null) openFile(fallback)
+                        }
+                        renderTabs()
+                        renderFileTree()
+                    }
+                    if (ok) true to "File $path dihapus." else false to "File $path gagal dihapus atau tidak ditemukan."
+                }
+                "rename_file" -> {
+                    val oldPath = args.optString("old_path", "").trim().trimStart('/')
+                    val newPath = args.optString("new_path", "").trim().trimStart('/')
+                    if (oldPath.isEmpty() || newPath.isEmpty() || oldPath.contains("..") || newPath.contains("..")) {
+                        return false to "Parameter old_path/new_path tidak valid."
+                    }
+                    if (!NativeCore.nativeGetFileList().lines().any { it == oldPath }) {
+                        return false to "File sumber $oldPath tidak ditemukan."
+                    }
+                    val content = NativeCore.nativeReadFile(oldPath)
+                    NativeCore.nativeWriteFile(newPath, content)
+                    NativeCore.nativeDeleteFile(oldPath)
+                    if (activeTreeUriStr.isNotEmpty()) {
+                        deletePathFromSaf(oldPath)
+                        syncSingleFileToSaf(newPath, content)
+                    }
+                    persistAllFilesToSavedProject()
+                    uiHandler.post {
+                        dirtyPaths.remove(oldPath)
+                        val idx = openTabs.indexOf(oldPath)
+                        if (idx >= 0) openTabs[idx] = newPath
+                        if (activePath == oldPath) activePath = newPath
+                        renderTabs()
+                        renderFileTree()
+                    }
+                    true to "File berhasil diganti nama: $oldPath -> $newPath"
+                }
+                "create_folder" -> {
+                    val folder = args.optString("path", "").trim().trim('/')
+                    if (folder.isEmpty() || folder.contains("..")) {
+                        return false to "Parameter path folder tidak valid."
+                    }
+                    val parts = folder.split('/').filter { it.isNotBlank() }
+                    var acc = ""
+                    for (seg in parts) {
+                        acc = if (acc.isEmpty()) seg else "$acc/$seg"
+                        projectFolders.add(acc)
+                        expandedFolders.add(acc)
+                    }
+                    if (activeTreeUriStr.isNotEmpty()) {
+                        Thread { SafSyncHelper.createFolder(this@MainActivity, activeTreeUriStr, folder) }.start()
+                    }
+                    persistAllFilesToSavedProject()
+                    uiHandler.post { renderFileTree() }
+                    true to "Folder $folder berhasil dibuat."
+                }
+                "get_file_diff" -> {
+                    val path = args.optString("path", "").trim().trimStart('/')
+                    val newContent = args.optString("new_content", "")
+                    if (path.isEmpty() || path.contains("..")) {
+                        return false to "Path tidak valid."
+                    }
+                    val oldLines = NativeCore.nativeReadFile(path).lines()
+                    val newLines = newContent.lines()
+                    val maxLen = maxOf(oldLines.size, newLines.size)
+                    val sb = StringBuilder()
+                    sb.append("--- a/").append(path).append("\n+++ b/").append(path).append('\n')
+                    var changes = 0
+                    for (i in 0 until maxLen) {
+                        val o = oldLines.getOrNull(i)
+                        val n = newLines.getOrNull(i)
+                        if (o != n) {
+                            if (o != null) sb.append('-').append(i + 1).append(": ").append(o).append('\n')
+                            if (n != null) sb.append('+').append(i + 1).append(": ").append(n).append('\n')
+                            changes++
+                            if (changes >= 120) {
+                                sb.append("... (diff dipotong di 120 perubahan)\n")
+                                break
+                            }
+                        }
+                    }
+                    if (changes == 0) {
+                        true to "Tidak ada perbedaan pada $path."
+                    } else {
+                        true to sb.toString().trimEnd()
+                    }
+                }
+                "search_text" -> {
+                    val q = args.optString("query", "")
+                    if (q.isEmpty()) return false to "Parameter query kosong."
+                    val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
+                    val hits = mutableListOf<String>()
+                    for (fp in files) {
+                        val content = NativeCore.nativeReadFile(fp)
+                        val linesArr = content.lines()
+                        for (idx in linesArr.indices) {
+                            if (linesArr[idx].contains(q, ignoreCase = true)) {
+                                hits.add("$fp:${idx + 1}: ${linesArr[idx].trim().take(120)}")
+                                if (hits.size >= 60) break
+                            }
+                        }
+                        if (hits.size >= 60) break
+                    }
+                    true to if (hits.isEmpty()) "Tidak ada hasil untuk: $q" else hits.joinToString("\n")
+                }
+                "trigger_build" -> {
+                    val cfg = loadGhConfig()
+                    if (cfg.token.isEmpty()) return false to "PAT GitHub belum diisi di pengaturan KotlinRustIde."
+                    uiHandler.post { runGithubBuild() }
+                    true to "Build GitHub Actions dimulai untuk ${cfg.owner}/${cfg.repo} (${cfg.branch})."
+                }
+                "get_build_status" -> {
+                    val title = if (::buildTitleText.isInitialized) buildTitleText.text.toString() else ""
+                    val log = if (::buildLogText.isInitialized) buildLogText.text.toString() else ""
+                    val err = lastBuildErrorText
+                    val sb = StringBuilder()
+                    if (title.isNotBlank()) sb.append("Status: ").append(title).append("\n")
+                    if (log.isNotBlank()) sb.append("\n").append(log)
+                    if (err.isNotBlank()) sb.append("\n\nError terakhir:\n").append(err)
+                    true to if (sb.isEmpty()) "Belum ada status build." else sb.toString().trim()
+                }
+                else -> false to "Tool tidak didukung di APK: $name"
+            }
+        } catch (e: Exception) {
+            false to "Error eksekusi $name: ${e.message ?: "unknown"}"
+        }
+    }
+
+    private fun startMcpPolling() {
+        val cfg = loadMcpConfig()
+        if (cfg.url.isEmpty() || cfg.token.isEmpty()) return
+        stopMcpPolling()
+        mcpPollingActive = true
+        setMcpStatus("Menghubungkan...")
+
+        val t = Thread {
+            val baseUrl = cfg.url.trimEnd('/')
+            val encToken = URLEncoder.encode(cfg.token, "UTF-8")
+            val encDevId = URLEncoder.encode(cfg.deviceId, "UTF-8")
+            val encDevName = URLEncoder.encode(cfg.deviceName, "UTF-8")
+            val encProjId = URLEncoder.encode(cfg.projectId, "UTF-8")
+            while (mcpPollingActive) {
+                try {
+                    val curFileCount = try { NativeCore.nativeGetFileList().lines().count { it.isNotBlank() } } catch (_: Throwable) { 0 }
+                    val encErr = URLEncoder.encode(mcpLastError.take(200), "UTF-8")
+                    val pollUrl = "$baseUrl/device/poll?token=$encToken&deviceId=$encDevId&deviceName=$encDevName&projectId=$encProjId&sinceSeq=$mcpLastSyncSeq&fileCount=$curFileCount&lastError=$encErr"
+                    val (code, resp) = mcpHttpRequest(pollUrl, "GET", cfg.token)
+                    if (!mcpPollingActive) break
+                    if (code == 401) {
+                        setMcpStatus("Token salah (401)")
+                        mcpPollingActive = false
+                        uiHandler.post { refreshMcpUi() }
+                        break
+                    }
+                    if (code in 200..299) {
+                        val obj = JSONObject(resp)
+                        val devicesArr = obj.optJSONArray("onlineDevices")
+                        if (devicesArr != null && devicesArr.length() > 0) {
+                            val names = mutableListOf<String>()
+                            for (i in 0 until devicesArr.length()) {
+                                val d = devicesArr.optJSONObject(i) ?: continue
+                                val dn = d.optString("name", d.optString("id", "HP"))
+                                val fc = d.optInt("fileCount", 0)
+                                val derr = d.optString("lastError", "").trim()
+                                val tag = if (derr.isNotEmpty()) "$dn [$fc file, ERR]" else "$dn [$fc file]"
+                                names.add(tag)
+                            }
+                            mcpOnlineText = "${names.size} HP (" + names.joinToString(", ") + ")"
+                        } else {
+                            mcpOnlineText = cfg.deviceName
+                        }
+                        val serverLatestSeq = obj.optLong("latestSeq", 0L)
+                        if (mcpLastSyncSeq == 0L && serverLatestSeq > 0L) {
+                            mcpLastSyncSeq = serverLatestSeq
+                        }
+                        val syncArr = obj.optJSONArray("syncEvents")
+                        if (mcpLastSyncSeq > 0L && syncArr != null && syncArr.length() > 0) {
+                            var maxSeq = mcpLastSyncSeq
+                            for (i in 0 until syncArr.length()) {
+                                val ev = syncArr.optJSONObject(i) ?: continue
+                                val seq = ev.optLong("seq", 0L)
+                                if (seq > maxSeq) maxSeq = seq
+                                val fromDev = ev.optString("sourceDeviceId", "")
+                                if (fromDev == cfg.deviceId) continue
+                                val evOp = ev.optString("op", "")
+                                val evArgs = ev.optJSONObject("args") ?: JSONObject()
+                                if (evOp.isNotEmpty()) {
+                                    setMcpStatus("Sync: $evOp")
+                                    executeMcpTool(evOp, evArgs)
+                                }
+                            }
+                            mcpLastSyncSeq = maxSeq
+                        }
+                        setMcpStatus("Online · ${cfg.deviceName}")
+                        val call = obj.optJSONObject("call")
+                        if (call != null) {
+                            val callId = call.optString("id", "")
+                            val toolName = call.optString("name", "")
+                            val toolArgs = call.optJSONObject("arguments") ?: JSONObject()
+                            if (callId.isNotEmpty() && toolName.isNotEmpty()) {
+                                setMcpStatus("Menjalankan: $toolName")
+                                val (ok, text) = executeMcpTool(toolName, toolArgs)
+                                mcpLastError = if (!ok) "[$toolName] ${text.take(160)}" else ""
+                                val payload = JSONObject()
+                                    .put("id", callId)
+                                    .put("ok", ok)
+                                    .put("isError", !ok)
+                                    .put("text", text)
+                                    .put("deviceId", cfg.deviceId)
+                                    .put("deviceName", cfg.deviceName)
+                                    .put("projectId", cfg.projectId)
+                                    .put("tool", toolName)
+                                    .put("args", toolArgs)
+                                    .toString()
+                                mcpHttpRequest("$baseUrl/device/result?token=$encToken&deviceId=$encDevId&projectId=$encProjId", "POST", cfg.token, payload)
+                                setMcpStatus("Online · ${cfg.deviceName}")
+                            }
+                        }
+                    } else {
+                        val errMsg = try { JSONObject(resp).optString("error", "").take(90) } catch (_: Exception) { "" }
+                        mcpLastError = if (errMsg.isNotEmpty()) "HTTP $code: $errMsg" else "HTTP $code"
+                        setMcpStatus(mcpLastError)
+                    }
+                } catch (e: Exception) {
+                    if (mcpPollingActive) {
+                        setMcpStatus("Putus, mencoba lagi...")
+                    }
+                }
+                try {
+                    Thread.sleep(1500L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+        mcpPollThread = t
+        t.start()
+        refreshMcpUi()
+    }
+
+    private fun stopMcpPolling() {
+        mcpPollingActive = false
+        mcpOnlineText = "-"
+        mcpLastSyncSeq = 0L
+        try { mcpPollThread?.interrupt() } catch (_: Exception) {}
+        mcpPollThread = null
+        if (mcpStatusText != "Token salah (401)") {
+            setMcpStatus("Nonaktif")
+        }
+    }
+
     private fun openGhModal() {
         val cfg = loadGhConfig()
         ghOwnerInput.setText(cfg.owner)
         ghRepoInput.setText(cfg.repo)
         ghBranchInput.setText(cfg.branch)
         ghTokenInput.setText(cfg.token)
+        if (::mcpUrlInput.isInitialized && ::mcpTokenInput.isInitialized) {
+            val mcp = loadMcpConfig()
+            mcpUrlInput.setText(mcp.url)
+            mcpTokenInput.setText(mcp.token)
+            if (::mcpDeviceNameInput.isInitialized) mcpDeviceNameInput.setText(mcp.deviceName)
+            if (::mcpProjectIdInput.isInitialized) mcpProjectIdInput.setText(mcp.projectId)
+            if (::mcpDeviceIdLabel.isInitialized) mcpDeviceIdLabel.text = "ID Perangkat: ${mcp.deviceId}"
+            refreshMcpUi()
+        }
         ghModalOverlay.visibility = View.VISIBLE
         ghModalOverlay.bringToFront()
         ghModalOverlay.requestLayout()
@@ -3945,7 +4795,7 @@ class MainActivity : Activity(), LifecycleOwner {
                           } else if (performance && performance.getEntriesByType) {
                             try { performance.getEntriesByType("resource").forEach(reportPerfEntry); } catch(_){}
                           }
-                          // #4: Live Reload otomatis via SSE saat file disimpan / sync SAF
+                          // #4: Live Reload otomatis via SSE saat file disimpan / sync SAF / edit MCP
                           if (!window.__ideSseHooked && window.EventSource && location.hostname === "127.0.0.1") {
                             window.__ideSseHooked = true;
                             try {
@@ -4390,6 +5240,11 @@ class MainActivity : Activity(), LifecycleOwner {
             uiHandler.post {
                 if (consoleEntries.size > 300) consoleEntries.removeAt(0)
                 consoleEntries.add(ConsoleEntry(level, msg, loc))
+                synchronized(mcpWebConsoleLogs) {
+                    if (mcpWebConsoleLogs.size >= 300) mcpWebConsoleLogs.removeAt(0)
+                    val locTag = if (loc.isNotBlank()) " ($loc)" else ""
+                    mcpWebConsoleLogs.add("[$level] $msg$locTag")
+                }
                 if (activeDevTab == "console") renderConsoleRows()
             }
         }
