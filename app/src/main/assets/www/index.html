@@ -93,24 +93,32 @@
       border-color: rgba(255, 255, 255, 0.55);
     }
 
-    #fps {
+    #hud {
       position: fixed;
       top: 16px;
       left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: none;
+      z-index: 30;
+    }
+    .badge {
       padding: 5px 10px;
       border-radius: 8px;
       background: rgba(0, 0, 0, 0.45);
       border: 1px solid rgba(255, 255, 255, 0.16);
       color: rgba(255, 255, 255, 0.9);
-      font: 600 12px/1 monospace;
-      pointer-events: none;
-      z-index: 30;
+      font: 600 12px/1.2 monospace;
     }
   </style>
 </head>
 <body>
   <canvas id="gl"></canvas>
-  <div id="fps">FPS: -- | 10 spp</div>
+  <div id="hud">
+    <div id="fps" class="badge">FPS: -- | 10 spp</div>
+    <div id="hdri-status" class="badge">HDRI: mencari .hdr...</div>
+  </div>
   <div id="look-zone"></div>
   <div id="joy-base"><div id="joy-knob"></div></div>
   <div id="alt-controls">
@@ -150,6 +158,8 @@
     uniform vec3 uCamRight;
     uniform vec3 uCamUp;
     uniform uint uFrame;
+    uniform sampler2D uHdriTex;
+    uniform int uHasHdri;
 
     out vec4 fragColor;
 
@@ -172,6 +182,20 @@
     float rand01(inout uvec4 rng) {
       rng = pcg4d(rng);
       return float(rng.x >> 21u) * (1.0 / 2047.0);
+    }
+
+    // Decode HDRI Radiance RGBE dari tekstur RGBA8 (tanpa tekstur 32f)
+    vec3 sampleHDRI(vec3 dir) {
+      if (uHasHdri == 0) {
+        return vec3(0.72, 0.78, 0.88);
+      }
+      float u = atan(dir.z, dir.x) * 0.15915 + 0.5;
+      float v = acos(clamp(dir.y, -1.0, 1.0)) * 0.31831;
+      vec4 rgbe = texture(uHdriTex, vec2(u, v));
+      if (rgbe.a <= 0.001) return vec3(0.0);
+      float e = floor(rgbe.a * 255.0 + 0.5) - 128.0;
+      float scale = exp2(clamp(e, -16.0, 6.0));
+      return clamp(rgbe.rgb * scale, vec3(0.0), vec3(16.0));
     }
 
     // Arah acak hemisphere (cosine-weighted) untuk pantulan path tracing
@@ -256,7 +280,6 @@
       float planeHalf = 3.0;
 
       vec3 throughput = vec3(1.0);
-      vec3 skyColor = vec3(0.72, 0.78, 0.88);
 
       const int MAX_BOUNCES = 3;
       for (int b = 0; b < MAX_BOUNCES; b++) {
@@ -281,7 +304,7 @@
         }
 
         if (hitId == 0) {
-          return throughput * skyColor;
+          return throughput * sampleHDRI(rd);
         }
 
         vec3 p = ro + rd * tHit;
@@ -298,7 +321,7 @@
         rd = randomHemisphere(hitNormal, rng);
       }
 
-      return throughput * vec3(0.12, 0.14, 0.18);
+      return vec3(0.0);
     }
 
     void main() {
@@ -317,6 +340,11 @@
       }
 
       vec3 col = acc * (1.0 / float(SAMPLES));
+      // Tone mapping sederhana agar rentang HDRI tidak pecah putih
+      if (uHasHdri == 1) {
+        col = col / (col + vec3(1.0));
+        col = pow(max(col, vec3(0.0)), vec3(0.4545));
+      }
       fragColor = vec4(col, 1.0);
     }
     `;
@@ -347,10 +375,150 @@
     const uCamRight = gl.getUniformLocation(program, 'uCamRight');
     const uCamUp = gl.getUniformLocation(program, 'uCamUp');
     const uFrame = gl.getUniformLocation(program, 'uFrame');
+    const uHdriTex = gl.getUniformLocation(program, 'uHdriTex');
+    const uHasHdri = gl.getUniformLocation(program, 'uHasHdri');
 
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     gl.useProgram(program);
+
+    // Tekstur placeholder 1x1 untuk slot HDRI
+    const hdriTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, hdriTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    gl.uniform1i(uHdriTex, 0);
+    let hasHdri = 0;
+
+    // Parser Radiance .hdr (RGBE) murni JS -> Uint8Array RGBA8 (tanpa 32f / library)
+    function parseHDR(buffer) {
+      const bytes = new Uint8Array(buffer);
+      let pos = 0;
+
+      function readLine() {
+        let s = '';
+        while (pos < bytes.length) {
+          const c = bytes[pos++];
+          if (c === 10) break;
+          if (c !== 13) s += String.fromCharCode(c);
+        }
+        return s;
+      }
+
+      let width = 0;
+      let height = 0;
+      let line = '';
+      // Baca header sampai baris kosong
+      while (pos < bytes.length) {
+        line = readLine();
+        if (line === '') break;
+      }
+      // Baca baris resolusi (-Y height +X width)
+      const resLine = readLine();
+      const match = resLine.match(/-Y\s+(\d+)\s+\+X\s+(\d+)/i);
+      if (!match) throw new Error('Header resolusi .hdr tidak didukung: ' + resLine);
+      height = parseInt(match[1], 10);
+      width = parseInt(match[2], 10);
+
+      const data = new Uint8Array(width * height * 4);
+      const scanline = new Uint8Array(width * 4);
+
+      for (let y = 0; y < height; y++) {
+        if (pos + 4 > bytes.length) break;
+        const b0 = bytes[pos];
+        const b1 = bytes[pos + 1];
+        const b2 = bytes[pos + 2];
+        const b3 = bytes[pos + 3];
+
+        // Cek apakah RLE modern
+        if (b0 === 2 && b1 === 2 && ((b2 << 8) | b3) === width && width >= 8 && width <= 0x7fff) {
+          pos += 4;
+          for (let ch = 0; ch < 4; ch++) {
+            let x = 0;
+            while (x < width && pos < bytes.length) {
+              const count = bytes[pos++];
+              if (count > 128) {
+                const run = count - 128;
+                const val = bytes[pos++];
+                for (let k = 0; k < run && x < width; k++, x++) {
+                  scanline[x * 4 + ch] = val;
+                }
+              } else {
+                for (let k = 0; k < count && x < width; k++, x++) {
+                  scanline[x * 4 + ch] = bytes[pos++];
+                }
+              }
+            }
+          }
+          data.set(scanline, y * width * 4);
+        } else {
+          // Uncompressed RGBE scanline
+          const rowLen = width * 4;
+          data.set(bytes.subarray(pos, pos + rowLen), y * rowLen);
+          pos += rowLen;
+        }
+      }
+
+      return { width, height, data };
+    }
+
+    const hdriStatusEl = document.getElementById('hdri-status');
+
+    async function loadAutoHDRI() {
+      const candidates = [];
+
+      // 1. Cari otomatis file .hdr di folder yang sama lewat GitHub API repo
+      try {
+        const apiUrl = 'https://api.github.com/repos/Afifsuda/my-android-app/contents/app/src/main/assets/www?ref=shader';
+        const res = await fetch(apiUrl);
+        if (res.ok) {
+          const items = await res.json();
+          if (Array.isArray(items)) {
+            for (const item of items) {
+              if (item.type === 'file' && /\.hdr$/i.test(item.name)) {
+                candidates.push({
+                  name: item.name,
+                  urls: ['./' + encodeURIComponent(item.name), item.download_url]
+                });
+              }
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 2. Fallback nama umum di folder lokal
+      for (const name of ['env.hdr', 'hdri.hdr', 'sky.hdr']) {
+        candidates.push({ name, urls: ['./' + name] });
+      }
+
+      for (const cand of candidates) {
+        for (const url of cand.urls) {
+          if (!url) continue;
+          try {
+            const resp = await fetch(url);
+            if (!resp.ok) continue;
+            const buf = await resp.arrayBuffer();
+            const hdr = parseHDR(buf);
+
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, hdriTex);
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, hdr.width, hdr.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, hdr.data);
+
+            hasHdri = 1;
+            hdriStatusEl.textContent = `HDRI: ${cand.name} (${hdr.width}x${hdr.height})`;
+            ensureLoop();
+            return;
+          } catch (_) {}
+        }
+      }
+
+      hdriStatusEl.textContent = 'HDRI: tidak ditemukan (.hdr)';
+    }
 
     // State drone (tanpa gravitasi)
     const camPos = [2.4, 1.8, 3.2];
@@ -420,6 +588,7 @@
       gl.uniform3f(uCamRight, b.right[0], b.right[1], b.right[2]);
       gl.uniform3f(uCamUp, b.up[0], b.up[1], b.up[2]);
       gl.uniform1ui(uFrame, frameCount);
+      gl.uniform1i(uHasHdri, hasHdri);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       updateFps(performance.now());
     }
@@ -575,6 +744,7 @@
 
     window.addEventListener('resize', () => ensureLoop());
     render();
+    loadAutoHDRI();
   </script>
 </body>
 </html>
