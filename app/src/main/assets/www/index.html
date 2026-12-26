@@ -222,23 +222,17 @@
       return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + sunDir * cosTheta);
     }
 
-    // Langit sederhana (gradien horizon -> zenith) + piringan matahari opsional untuk NEE
+    // Background gradien biru-putih sederhana + piringan matahari opsional untuk NEE
     vec3 samplePhysicalSky(vec3 rd, vec3 sunDir, bool includeSunDisk) {
-      float dayFactor = smoothstep(-0.1, 0.1, sunDir.y);
-      float t = clamp(rd.y, 0.0, 1.0);
+      float t = clamp(rd.y * 0.85 + 0.15, 0.0, 1.0);
+      vec3 bottomWhite = vec3(0.92, 0.96, 1.0);
+      vec3 topBlue     = vec3(0.20, 0.48, 0.92);
+      vec3 sky = mix(bottomWhite, topBlue, t);
 
-      vec3 horizon = mix(vec3(0.05, 0.06, 0.10), vec3(0.75, 0.82, 0.92), dayFactor);
-      vec3 zenith  = mix(vec3(0.02, 0.03, 0.06), vec3(0.28, 0.52, 0.88), dayFactor);
-      vec3 sky = mix(horizon, zenith, t);
-
-      if (rd.y < 0.0) {
-        sky = mix(horizon, vec3(0.16, 0.18, 0.22), clamp(-rd.y * 4.0, 0.0, 1.0));
-      }
-
-      if (includeSunDisk && dayFactor > 0.001) {
+      if (includeSunDisk && sunDir.y > -0.1) {
         float cosTheta = dot(rd, sunDir);
         float sunDisk = smoothstep(0.9982, 0.9992, cosTheta);
-        sky += getSunTransmittance(sunDir) * sunDisk * 8.0 * dayFactor;
+        sky += getSunTransmittance(sunDir) * sunDisk * 8.0;
       }
 
       return sky;
@@ -386,7 +380,7 @@
       return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + N * cosTheta);
     }
 
-    // Path tracing loop PBR murni analitikal dengan NEE Sun
+    // Path tracing loop PBR analitikal: Kubus Glass Transmisi + Dispersi (Hero Wavelength) + Plane PBR + NEE Sun
     vec3 tracePath(vec3 ro, vec3 rd, vec3 sunDir, inout uvec4 rng) {
       vec3 boxCenter = vec3(0.0, 0.5, 0.0);
       vec3 boxHalf   = vec3(0.5);
@@ -394,12 +388,28 @@
       vec3 boxMax    = boxCenter + boxHalf;
       float planeHalf = 3.0;
 
+      // Pilih 1 kanal warna (R / G / B) secara acak untuk efek dispersi prismatik nyata
+      float chPick = rand01(rng);
+      vec3 dispMask;
+      float glassIor;
+      if (chPick < 0.3333) {
+        dispMask = vec3(1.0, 0.0, 0.0);
+        glassIor = 1.42; // Merah (pembiasan lebih kecil)
+      } else if (chPick < 0.6666) {
+        dispMask = vec3(0.0, 1.0, 0.0);
+        glassIor = 1.50; // Hijau
+      } else {
+        dispMask = vec3(0.0, 0.0, 1.0);
+        glassIor = 1.62; // Biru (pembiasan lebih besar)
+      }
+      bool dispersed = false;
+
       vec3 radiance   = vec3(0.0);
       vec3 throughput = vec3(1.0);
       float dayFactor = smoothstep(-0.1, 0.1, sunDir.y);
       vec3 sunColor   = getSunTransmittance(sunDir) * (4.5 * dayFactor);
 
-      const int MAX_BOUNCES = 3;
+      const int MAX_BOUNCES = 5;
       for (int b = 0; b < MAX_BOUNCES; b++) {
         vec3 nPlane;
         vec3 nBox;
@@ -428,24 +438,60 @@
 
         vec3 p = ro + rd * tHit;
         vec3 V = -rd;
-        Material mat;
 
-        if (hitId == 1) {
-          // Plane checkerboard dielectric PBR (ubin terang lebih halus/mengilap)
-          float check = mod(floor(p.x) + floor(p.z), 2.0);
-          mat.albedo    = mix(vec3(0.28, 0.31, 0.36), vec3(0.68, 0.72, 0.76), check);
-          mat.metallic  = 0.0;
-          mat.roughness = mix(0.68, 0.28, check);
-        } else {
-          // Kubus metalik PBR halus agar pantulan langit & matahari terlihat jelas
-          mat.albedo    = getBoxFaceAlbedo(hitNormal);
-          mat.metallic  = 0.75;
-          mat.roughness = 0.20;
+        // === Material 2: GLASS TRANSMISI + DISPERSI ===
+        if (hitId == 2) {
+          bool frontFace = dot(rd, hitNormal) < 0.0;
+          vec3 N = frontFace ? hitNormal : -hitNormal;
+          float eta = frontFace ? (1.0 / glassIor) : glassIor;
+
+          // Aktifkan mask dispersi saat pertama kali masuk ke kaca
+          if (!dispersed) {
+            throughput *= dispMask * 3.0;
+            dispersed = true;
+          }
+
+          // Atenuasi kaca bening sangat tipis saat keluar
+          if (!frontFace) {
+            throughput *= exp(-vec3(0.04, 0.02, 0.01) * tHit);
+          }
+
+          float cosI = clamp(dot(V, N), 0.0, 1.0);
+          float r0 = (1.0 - glassIor) / (1.0 + glassIor);
+          r0 = r0 * r0;
+          float fresnel = r0 + (1.0 - r0) * pow(1.0 - cosI, 5.0);
+
+          vec3 refrDir = refract(rd, N, eta);
+          bool tir = dot(refrDir, refrDir) < 0.001;
+
+          // Specular highlight matahari halus di permukaan luar kaca
+          if (frontFace && dayFactor > 0.001) {
+            vec3 H = normalize(V + sunDir);
+            float NdotH = max(dot(N, H), 0.0);
+            float spec = distributionGGX(NdotH, 0.06) * fresnel;
+            radiance += throughput * min(spec, 6.0) * sunColor * 0.25;
+          }
+
+          if (tir || rand01(rng) < fresnel) {
+            rd = normalize(reflect(rd, N));
+            ro = p + N * 0.008;
+          } else {
+            rd = normalize(refrDir);
+            ro = p - N * 0.008;
+          }
+          continue;
         }
+
+        // === Material 1: Plane checkerboard dielectric PBR ===
+        float check = mod(floor(p.x) + floor(p.z), 2.0);
+        Material mat;
+        mat.albedo    = mix(vec3(0.28, 0.31, 0.36), vec3(0.68, 0.72, 0.76), check);
+        mat.metallic  = 0.0;
+        mat.roughness = mix(0.68, 0.28, check);
 
         vec3 shadowOrigin = p + hitNormal * 0.008;
 
-        // === NEE: Direct Sun Sampling (PBR Cook-Torrance + shadow ray analitikal) ===
+        // NEE Direct Sun Sampling
         if (dayFactor > 0.001) {
           vec3 sunSampleDir = sampleSunCone(sunDir, 0.9982, rng);
           if (dot(hitNormal, sunSampleDir) > 0.0) {
@@ -458,11 +504,11 @@
           }
         }
 
-        // === Indirect Bounce: PBR Importance Sampling (GGX Specular vs Diffuse) ===
+        // Indirect Bounce (GGX Specular vs Diffuse)
         float NdotV = max(dot(hitNormal, V), 0.002);
-        vec3 F0 = mix(vec3(0.04), mat.albedo, mat.metallic);
+        vec3 F0 = vec3(0.04);
         vec3 F  = fresnelSchlick(NdotV, F0);
-        float specProb = clamp(mix(0.25, 0.92, mat.metallic) + (1.0 - mat.roughness) * 0.20, 0.15, 0.95);
+        float specProb = clamp(0.25 + (1.0 - mat.roughness) * 0.20, 0.15, 0.65);
 
         vec3 newDir;
         if (rand01(rng) < specProb) {
@@ -477,7 +523,7 @@
           throughput *= clamp(weight, vec3(0.0), vec3(4.0));
         } else {
           newDir = randomHemisphere(hitNormal, rng);
-          vec3 kD = (vec3(1.0) - F) * (1.0 - mat.metallic);
+          vec3 kD = vec3(1.0) - F;
           throughput *= (kD * mat.albedo) / max(1.0 - specProb, 0.1);
         }
 
