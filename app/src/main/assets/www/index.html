@@ -229,6 +229,8 @@
     <input id="rough-slider" type="range" min="0.05" max="1.0" step="0.01" value="0.35" />
     <span id="metal-label">Metallic: 0.20</span>
     <input id="metal-slider" type="range" min="0.0" max="1.0" step="0.01" value="0.20" />
+    <span id="spp-label">Max Render SPP: 1024</span>
+    <input id="spp-slider" type="range" min="8" max="4096" step="8" value="1024" />
   </div>
   <div id="look-zone"></div>
   <div id="joy-base"><div id="joy-knob"></div></div>
@@ -828,6 +830,14 @@
     const capShareBtn = document.getElementById('cap-share');
     const capCloseBtn = document.getElementById('cap-close');
     const captureBtn = document.getElementById('capture-btn');
+    const sppSlider = document.getElementById('spp-slider');
+    const sppLabel = document.getElementById('spp-label');
+    let maxRenderSPP = 1024;
+    sppSlider.addEventListener('input', () => {
+      maxRenderSPP = Math.max(8, Math.min(4096, Math.round(Number(sppSlider.value) / 8) * 8));
+      sppLabel.textContent = `Max Render SPP: ${maxRenderSPP}`;
+      captureBtn.textContent = `Share 4K (${maxRenderSPP} spp)`;
+    });
 
     let cancelCapture = false;
     let lastCapturedFile = null;
@@ -872,9 +882,9 @@
       const isPortrait = canvas.clientHeight > canvas.clientWidth;
       const capW = isPortrait ? 2160 : 3840;
       const capH = isPortrait ? 3840 : 2160;
-      const totalSPP = 1024;
-      const chunkSPP = 8; // 8 spp × 128 pass = 1024 spp (aman anti-crash GPU)
-      const totalPasses = totalSPP / chunkSPP;
+      const totalSPP = maxRenderSPP;
+      const chunkSPP = 8; // Chunk kecil untuk membatasi beban GPU tiap frame.
+      const totalPasses = Math.ceil(totalSPP / chunkSPP);
 
       capOverlay.classList.add('open');
       capPreview.style.display = 'none';
@@ -916,7 +926,7 @@
         gl.uniform3f(uSunDir, snapSun[0], snapSun[1], snapSun[2]);
         gl.uniform1f(uRoughness, snapRough);
         gl.uniform1f(uMetallic, snapMetal);
-        gl.uniform1i(uSamples, chunkSPP);
+        gl.uniform1i(uSamples, Math.min(chunkSPP, totalSPP - pass * chunkSPP));
         gl.uniform1ui(uFrame, (startFrame + pass * 17 + 1) >>> 0);
         gl.uniform1i(uOutputLinear, 1);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -983,12 +993,12 @@
           capStatus.textContent = 'Gagal mengonversi hasil 4K.';
           return;
         }
-        const fileName = `shader-4k-1024spp.${ext}`;
+        const fileName = `shader-4k-${totalSPP}spp.${ext}`;
         lastCapturedFile = new File([blob], fileName, { type: mime });
         lastPreviewUrl = URL.createObjectURL(blob);
         capPreview.src = lastPreviewUrl;
         capPreview.style.display = 'block';
-        capStatus.textContent = `Selesai! ${capW}×${capH} · 1024 spp (${(blob.size / 1024 / 1024).toFixed(2)} MB)`;
+        capStatus.textContent = `Selesai! ${capW}×${capH} · ${totalSPP} spp (${(blob.size / 1024 / 1024).toFixed(2)} MB)`;
         capShareBtn.classList.remove('hidden');
       }
 
@@ -1012,24 +1022,29 @@
 
     capShareBtn.addEventListener('click', async () => {
       if (!lastCapturedFile) return;
+      capShareBtn.disabled = true;
+      capStatus.textContent = 'Menyiapkan file gambar untuk dibagikan...';
       try {
-        if (navigator.canShare && navigator.canShare({ files: [lastCapturedFile] })) {
-          await navigator.share({
-            files: [lastCapturedFile],
-            title: 'Shader 4K 1024 SPP'
-          });
-        } else if (navigator.share) {
-          await navigator.share({
-            files: [lastCapturedFile],
-            title: 'Shader 4K 1024 SPP'
-          });
+        if (window.AndroidBridge && typeof AndroidBridge.shareImage === 'function') {
+          const bytes = new Uint8Array(await lastCapturedFile.arrayBuffer());
+          let binary = '';
+          const step = 0x8000;
+          for (let i = 0; i < bytes.length; i += step) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + step));
+          }
+          const base64 = btoa(binary);
+          AndroidBridge.shareImage(base64, lastCapturedFile.type, lastCapturedFile.name);
+          capStatus.textContent = 'Membuka menu berbagi gambar...';
+        } else if (navigator.canShare && navigator.canShare({ files: [lastCapturedFile] })) {
+          await navigator.share({ files: [lastCapturedFile], title: `Shader 4K ${maxRenderSPP} SPP` });
+          capStatus.textContent = 'Gambar berhasil dikirim ke menu berbagi.';
         } else {
-          capStatus.textContent = 'Browser tidak mendukung Share file — tekan lama gambar di atas.';
+          capStatus.textContent = 'Berbagi file gambar tidak didukung di browser ini.';
         }
       } catch (err) {
-        if (err && err.name !== 'AbortError') {
-          capStatus.textContent = 'Share dibatalkan atau gagal — tekan lama gambar di atas.';
-        }
+        capStatus.textContent = `Gagal membagikan gambar: ${err?.message || err}`;
+      } finally {
+        capShareBtn.disabled = false;
       }
     });
 

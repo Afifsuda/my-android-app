@@ -15,6 +15,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -267,6 +268,43 @@ class AndroidBridge(private val activity: Activity, private val webViewProvider:
             try {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             } catch (_: Exception) {}
+        }
+    }
+
+    @JavascriptInterface
+    fun shareImage(base64Data: String, mimeType: String, fileName: String) {
+        activity.runOnUiThread {
+            try {
+                val safeMime = when (mimeType.lowercase(Locale.ROOT)) {
+                    "image/webp" -> "image/webp"
+                    "image/jpeg", "image/jpg" -> "image/jpeg"
+                    "image/png" -> "image/png"
+                    else -> throw IllegalArgumentException("Format gambar tidak didukung")
+                }
+                val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .let { if (it.contains('.')) it else "shader-image.webp" }
+                val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+                if (bytes.isEmpty()) throw IllegalArgumentException("Data gambar kosong")
+                val imageDir = File(activity.cacheDir, "shared_images").apply { mkdirs() }
+                val imageFile = File(imageDir, safeName)
+                imageFile.writeBytes(bytes)
+                val contentUri = FileProvider.getUriForFile(
+                    activity,
+                    activity.packageName + ".fileprovider",
+                    imageFile
+                )
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = safeMime
+                    putExtra(Intent.EXTRA_STREAM, contentUri)
+                    putExtra(Intent.EXTRA_SUBJECT, safeName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    clipData = ClipData.newUri(activity.contentResolver, safeName, contentUri)
+                }
+                activity.startActivity(Intent.createChooser(send, "Bagikan gambar"))
+            } catch (e: Exception) {
+                Toast.makeText(activity, "Gagal membagikan gambar: ${e.message ?: "error"}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
