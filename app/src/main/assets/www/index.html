@@ -245,8 +245,9 @@
     <div id="cap-bar-wrap"><div id="cap-bar"></div></div>
     <img id="cap-preview" alt="Hasil render 4K" />
     <div id="cap-actions">
-      <button id="cap-share" class="cap-btn primary hidden" type="button">Bagikan (Share)</button>
-      <button id="cap-close" class="cap-btn" type="button">Batal / Tutup</button>
+      <button id="cap-share" class="cap-btn primary hidden" type="button">Bagikan File PNG</button>
+      <button id="cap-download" class="cap-btn hidden" type="button">Download PNG</button>
+      <button id="cap-close" class="cap-btn" type="button">Tutup</button>
     </div>
   </div>
 
@@ -828,6 +829,7 @@
     const capBar = document.getElementById('cap-bar');
     const capPreview = document.getElementById('cap-preview');
     const capShareBtn = document.getElementById('cap-share');
+    const capDownloadBtn = document.getElementById('cap-download');
     const capCloseBtn = document.getElementById('cap-close');
     const captureBtn = document.getElementById('capture-btn');
     const sppSlider = document.getElementById('spp-slider');
@@ -996,6 +998,7 @@
         capPreview.style.display = 'block';
         capStatus.textContent = `Selesai! ${capW}×${capH} · ${totalSPP} spp (${(blob.size / 1024 / 1024).toFixed(2)} MB)`;
         capShareBtn.classList.remove('hidden');
+        capDownloadBtn.classList.remove('hidden');
       }
 
       function cleanup() {
@@ -1019,29 +1022,37 @@
     capShareBtn.addEventListener('click', async () => {
       if (!lastCapturedFile) return;
       capShareBtn.disabled = true;
-      capStatus.textContent = 'Menyiapkan file gambar untuk dibagikan...';
       try {
-        if (window.AndroidBridge && typeof AndroidBridge.shareImage === 'function') {
-          const bytes = new Uint8Array(await lastCapturedFile.arrayBuffer());
-          let binary = '';
-          const step = 0x8000;
-          for (let i = 0; i < bytes.length; i += step) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + step));
-          }
-          const base64 = btoa(binary);
-          AndroidBridge.shareImage(base64, lastCapturedFile.type, lastCapturedFile.name);
-          capStatus.textContent = 'Membuka menu berbagi gambar...';
-        } else if (navigator.canShare && navigator.canShare({ files: [lastCapturedFile] })) {
-          await navigator.share({ files: [lastCapturedFile], title: `Shader 4K ${maxRenderSPP} SPP` });
-          capStatus.textContent = 'Gambar berhasil dikirim ke menu berbagi.';
-        } else {
-          capStatus.textContent = 'Berbagi file gambar tidak didukung di browser ini.';
+        // Bagikan objek File PNG, bukan URL blob dari preview.
+        const pngFile = lastCapturedFile.type === 'image/png'
+          ? lastCapturedFile
+          : new File([lastCapturedFile], 'shader-render.png', { type: 'image/png' });
+        if (!navigator.share || !navigator.canShare || !navigator.canShare({ files: [pngFile] })) {
+          capStatus.textContent = 'Browser tidak mendukung berbagi file. Gunakan tombol Download PNG.';
+          return;
         }
+        await navigator.share({ files: [pngFile], title: 'Shader Render PNG' });
+        capStatus.textContent = 'File PNG dibagikan.';
       } catch (err) {
-        capStatus.textContent = `Gagal membagikan gambar: ${err?.message || err}`;
+        if (err?.name === 'AbortError') capStatus.textContent = 'Berbagi dibatalkan.';
+        else capStatus.textContent = `Gagal membagikan PNG: ${err?.message || err}`;
       } finally {
         capShareBtn.disabled = false;
       }
+    });
+
+    capDownloadBtn.addEventListener('click', () => {
+      if (!lastCapturedFile) return;
+      const url = URL.createObjectURL(lastCapturedFile);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = lastCapturedFile.name || 'shader-render.png';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      capStatus.textContent = 'Download PNG dimulai.';
     });
 
     captureBtn.addEventListener('click', runCapture4K);
