@@ -202,15 +202,13 @@
       return float(rng.x >> 21u) * (1.0 / 2047.0);
     }
 
-    // Transmittance atmosfer sederhana untuk warna matahari berdasarkan elevasi
+    // Warna matahari sederhana berdasarkan elevasi (tanpa kalkulasi atmosfer berat)
     vec3 getSunTransmittance(vec3 sunDir) {
-      vec3 betaR = vec3(0.22, 0.54, 1.32);
-      float muS = max(sunDir.y, 0.0);
-      float airSun = 1.0 / (muS + 0.11);
-      return exp(-betaR * airSun * 0.42);
+      float h = clamp(sunDir.y * 2.5, 0.0, 1.0);
+      return mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.98, 0.92), h);
     }
 
-    // Sampling arah dalam kerucut matahari untuk NEE (soft shadow fisik)
+    // Sampling arah dalam kerucut matahari untuk NEE (soft shadow)
     vec3 sampleSunCone(vec3 sunDir, float cosMax, inout uvec4 rng) {
       float u1 = rand01(rng);
       float u2 = rand01(rng);
@@ -224,49 +222,26 @@
       return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + sunDir * cosTheta);
     }
 
-    // =========================================================================
-    // Physically-Based Procedural Sky & Sun (Single-Scattering Rayleigh + Mie)
-    // includeSunDisk = false pada indirect bounce agar tidak double-counting NEE
-    // =========================================================================
+    // Langit sederhana (gradien horizon -> zenith) + piringan matahari opsional untuk NEE
     vec3 samplePhysicalSky(vec3 rd, vec3 sunDir, bool includeSunDisk) {
-      float cosTheta = dot(rd, sunDir);
-      float muV = max(rd.y, 0.02);
+      float dayFactor = smoothstep(-0.1, 0.1, sunDir.y);
+      float t = clamp(rd.y, 0.0, 1.0);
 
-      vec3 betaR = vec3(0.22, 0.54, 1.32);
-      float airView = 1.0 / (muV + 0.14);
-
-      vec3 sunTransmittance = getSunTransmittance(sunDir);
-      vec3 viewAtten        = exp(-betaR * airView * 0.24);
-
-      float phaseR = 0.05968 * (1.0 + cosTheta * cosTheta) * 16.0;
-
-      float g = 0.78;
-      float g2 = g * g;
-      float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
-      float phaseM = 0.07958 * (1.0 - g2) / (denom * sqrt(denom));
-
-      vec3 rayleigh = betaR * (1.0 - viewAtten) * phaseR * mix(vec3(0.35, 0.42, 0.60), vec3(1.0), clamp(sunDir.y * 2.2 + 0.2, 0.0, 1.0));
-      vec3 mie      = vec3(1.0, 0.96, 0.88) * sunTransmittance * phaseM * 0.45;
-
-      vec3 sunDisk = vec3(0.0);
-      if (includeSunDisk) {
-        float sunCos = smoothstep(0.9982, 0.9994, cosTheta);
-        float limb = sqrt(max(0.0, (cosTheta - 0.9982) / 0.0018));
-        sunDisk = sunTransmittance * sunCos * (0.45 + 0.55 * limb) * 14.0;
-      }
-
-      float dayFactor = smoothstep(-0.14, 0.08, sunDir.y);
-      vec3 nightSky = vec3(0.015, 0.022, 0.045);
-
-      vec3 sky = nightSky + (rayleigh + mie + sunDisk) * dayFactor;
+      vec3 horizon = mix(vec3(0.05, 0.06, 0.10), vec3(0.75, 0.82, 0.92), dayFactor);
+      vec3 zenith  = mix(vec3(0.02, 0.03, 0.06), vec3(0.28, 0.52, 0.88), dayFactor);
+      vec3 sky = mix(horizon, zenith, t);
 
       if (rd.y < 0.0) {
-        vec3 horizonTint = mix(vec3(0.04, 0.045, 0.06), vec3(0.28, 0.30, 0.34) * (0.35 + 0.65 * sunTransmittance), dayFactor);
-        float blend = smoothstep(0.0, -0.25, rd.y);
-        sky = mix(sky, horizonTint, blend);
+        sky = mix(horizon, vec3(0.16, 0.18, 0.22), clamp(-rd.y * 4.0, 0.0, 1.0));
       }
 
-      return clamp(sky, vec3(0.0), vec3(20.0));
+      if (includeSunDisk && dayFactor > 0.001) {
+        float cosTheta = dot(rd, sunDir);
+        float sunDisk = smoothstep(0.9982, 0.9992, cosTheta);
+        sky += getSunTransmittance(sunDir) * sunDisk * 8.0 * dayFactor;
+      }
+
+      return sky;
     }
 
     // Arah acak hemisphere (cosine-weighted)
