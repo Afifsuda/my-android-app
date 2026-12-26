@@ -202,51 +202,64 @@
       return float(rng.x >> 21u) * (1.0 / 2047.0);
     }
 
+    // Transmittance atmosfer sederhana untuk warna matahari berdasarkan elevasi
+    vec3 getSunTransmittance(vec3 sunDir) {
+      vec3 betaR = vec3(0.22, 0.54, 1.32);
+      float muS = max(sunDir.y, 0.0);
+      float airSun = 1.0 / (muS + 0.11);
+      return exp(-betaR * airSun * 0.42);
+    }
+
+    // Sampling arah dalam kerucut matahari untuk NEE (soft shadow fisik)
+    vec3 sampleSunCone(vec3 sunDir, float cosMax, inout uvec4 rng) {
+      float u1 = rand01(rng);
+      float u2 = rand01(rng);
+      float cosTheta = mix(cosMax, 1.0, u1);
+      float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+      float phi = 6.28318 * u2;
+
+      vec3 ref = abs(sunDir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+      vec3 t = normalize(cross(ref, sunDir));
+      vec3 b = cross(sunDir, t);
+      return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + sunDir * cosTheta);
+    }
+
     // =========================================================================
     // Physically-Based Procedural Sky & Sun (Single-Scattering Rayleigh + Mie)
-    // Aman untuk mediump float (tanpa if kasar, warna bergantung sudut matahari)
+    // includeSunDisk = false pada indirect bounce agar tidak double-counting NEE
     // =========================================================================
-    vec3 samplePhysicalSky(vec3 rd, vec3 sunDir) {
+    vec3 samplePhysicalSky(vec3 rd, vec3 sunDir, bool includeSunDisk) {
       float cosTheta = dot(rd, sunDir);
       float muV = max(rd.y, 0.02);
-      float muS = max(sunDir.y, 0.0);
 
-      // Koefisien hamburan Rayleigh relatif (R, G, B) -> biru paling kuat terhambur
       vec3 betaR = vec3(0.22, 0.54, 1.32);
-
-      // Aproksimasi ketebalan optik atmosfer (air mass) berdasarkan sudut zenith
       float airView = 1.0 / (muV + 0.14);
-      float airSun  = 1.0 / (muS + 0.11);
 
-      // Transmittance Beer-Lambert: otomatis jadi oranye/merah saat matahari rendah
-      vec3 sunTransmittance = exp(-betaR * airSun * 0.42);
+      vec3 sunTransmittance = getSunTransmittance(sunDir);
       vec3 viewAtten        = exp(-betaR * airView * 0.24);
 
-      // Rayleigh phase function: P_R(mu) = 3/(16*pi) * (1 + mu^2)
       float phaseR = 0.05968 * (1.0 + cosTheta * cosTheta) * 16.0;
 
-      // Mie phase function (Henyey-Greenstein, g = 0.78) untuk halo/aureole matahari
       float g = 0.78;
       float g2 = g * g;
       float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
       float phaseM = 0.07958 * (1.0 - g2) / (denom * sqrt(denom));
 
-      // Kontribusi hamburan langit
       vec3 rayleigh = betaR * (1.0 - viewAtten) * phaseR * mix(vec3(0.35, 0.42, 0.60), vec3(1.0), clamp(sunDir.y * 2.2 + 0.2, 0.0, 1.0));
-      vec3 mie      = vec3(1.0, 0.96, 0.88) * sunTransmittance * phaseM * 0.55;
+      vec3 mie      = vec3(1.0, 0.96, 0.88) * sunTransmittance * phaseM * 0.45;
 
-      // Piringan matahari fisik dengan limb darkening (halus, tanpa garis tegas kasar)
-      float sunCos = smoothstep(0.9982, 0.9994, cosTheta);
-      float limb = sqrt(max(0.0, (cosTheta - 0.9982) / 0.0018));
-      vec3 sunDisk = sunTransmittance * sunCos * (0.45 + 0.55 * limb) * 14.0;
+      vec3 sunDisk = vec3(0.0);
+      if (includeSunDisk) {
+        float sunCos = smoothstep(0.9982, 0.9994, cosTheta);
+        float limb = sqrt(max(0.0, (cosTheta - 0.9982) / 0.0018));
+        sunDisk = sunTransmittance * sunCos * (0.45 + 0.55 * limb) * 14.0;
+      }
 
-      // Padam halus saat matahari di bawah cakrawala
       float dayFactor = smoothstep(-0.14, 0.08, sunDir.y);
       vec3 nightSky = vec3(0.015, 0.022, 0.045);
 
       vec3 sky = nightSky + (rayleigh + mie + sunDisk) * dayFactor;
 
-      // Di bawah horizon: pantulan tanah ambient mengikuti warna langit/matahari
       if (rd.y < 0.0) {
         vec3 horizonTint = mix(vec3(0.04, 0.045, 0.06), vec3(0.28, 0.30, 0.34) * (0.35 + 0.65 * sunTransmittance), dayFactor);
         float blend = smoothstep(0.0, -0.25, rd.y);
@@ -329,7 +342,7 @@
       }
     }
 
-    // Path tracing loop murni analitikal dengan langit & matahari fisik
+    // Path tracing loop murni analitikal dengan NEE (Next Event Estimation) Sun
     vec3 tracePath(vec3 ro, vec3 rd, vec3 sunDir, inout uvec4 rng) {
       vec3 boxCenter = vec3(0.0, 0.5, 0.0);
       vec3 boxHalf   = vec3(0.5);
@@ -337,7 +350,10 @@
       vec3 boxMax    = boxCenter + boxHalf;
       float planeHalf = 3.0;
 
+      vec3 radiance   = vec3(0.0);
       vec3 throughput = vec3(1.0);
+      float dayFactor = smoothstep(-0.14, 0.08, sunDir.y);
+      vec3 sunColor   = getSunTransmittance(sunDir) * (4.2 * dayFactor);
 
       const int MAX_BOUNCES = 3;
       for (int b = 0; b < MAX_BOUNCES; b++) {
@@ -362,7 +378,9 @@
         }
 
         if (hitId == 0) {
-          return throughput * samplePhysicalSky(rd, sunDir);
+          // Hanya tambah piringan matahari pada ray primer (b == 0) agar tidak double-counting NEE
+          radiance += throughput * samplePhysicalSky(rd, sunDir, b == 0);
+          break;
         }
 
         vec3 p = ro + rd * tHit;
@@ -374,12 +392,31 @@
           albedo = getBoxFaceAlbedo(hitNormal);
         }
 
+        vec3 shadowOrigin = p + hitNormal * 0.008;
+
+        // === NEE: Direct Sun Sampling (shadow ray analitikal) ===
+        if (dayFactor > 0.001) {
+          vec3 sunSampleDir = sampleSunCone(sunDir, 0.9982, rng);
+          float ndotl = max(dot(hitNormal, sunSampleDir), 0.0);
+          if (ndotl > 0.0) {
+            vec3 tmpN;
+            float sPlane = intersectFinitePlane(shadowOrigin, sunSampleDir, 0.0, planeHalf, tmpN);
+            float sBox   = intersectBox(shadowOrigin, sunSampleDir, boxMin, boxMax, tmpN);
+            bool occluded = (sPlane > 0.0) || (sBox > 0.0);
+            if (!occluded) {
+              // Lambertian BRDF: (albedo / PI) * sunRadiance * NdotL
+              radiance += throughput * (albedo * 0.31831) * sunColor * ndotl;
+            }
+          }
+        }
+
+        // === Indirect Bounce (cosine-weighted hemisphere) ===
         throughput *= albedo;
-        ro = p + hitNormal * 0.008;
+        ro = shadowOrigin;
         rd = randomHemisphere(hitNormal, rng);
       }
 
-      return vec3(0.0);
+      return radiance;
     }
 
     void main() {
