@@ -3,7 +3,7 @@ use scraper::{ElementRef, Html, Node, Selector};
 use std::cell::RefCell;
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -173,6 +173,7 @@ fn render_element(
     }
 
     if element.attr("hidden").is_some() || id == "device-info" {
+        widget.set_no_show_all(true);
         widget.hide();
     }
 
@@ -241,7 +242,10 @@ fn parse_stylesheet(css: &str) -> Vec<CssRule> {
         .split('\u{0}')
         .enumerate()
         .filter_map(|(index, part)| if index % 2 == 0 { Some(part) } else { None })
-        .collect::<String>();
+        .fold(String::new(), |mut output, part| {
+            output.push_str(part);
+            output
+        });
 
     let mut rules = Vec::new();
     let mut cursor = 0usize;
@@ -297,7 +301,10 @@ fn compute_style(tag: &str, id: &str, classes: &[String], rules: &[CssRule]) -> 
     for rule in rules {
         if selector_matches(&rule.selector, tag, id, classes) {
             for (key, value) in &rule.declarations {
-                if let Some(existing) = result.iter_mut().find(|(current, _)| current == key) {
+                if let Some(existing) = result
+                    .iter_mut()
+                    .find(|entry| entry.0.as_str() == key.as_str())
+                {
                     existing.1 = value.clone();
                 } else {
                     result.push((key.clone(), value.clone()));
@@ -345,7 +352,7 @@ fn selector_matches(selector: &str, tag: &str, id: &str, classes: &[String]) -> 
     tokens.into_iter().all(|(kind, value)| match kind {
         't' => value == tag || value == "*",
         '.' => classes.iter().any(|class| class == &value),
-        '#' => id == value,
+        '#' => id == value.as_str(),
         _ => false,
     })
 }
