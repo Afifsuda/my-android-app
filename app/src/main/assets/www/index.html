@@ -1023,10 +1023,20 @@
       if (!lastCapturedFile) return;
       capShareBtn.disabled = true;
       try {
-        // Bagikan objek File PNG, bukan URL blob dari preview.
-        const pngFile = lastCapturedFile.type === 'image/png'
-          ? lastCapturedFile
-          : new File([lastCapturedFile], 'shader-render.png', { type: 'image/png' });
+        // Encode PNG ke Base64, lalu decode kembali menjadi byte PNG asli.
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error || new Error('Gagal membaca PNG'));
+          reader.readAsDataURL(lastCapturedFile);
+        });
+        const base64 = String(dataUrl).split(',')[1];
+        if (!base64) throw new Error('Data Base64 PNG kosong');
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const pngFile = new File([bytes], 'shader-render.png', { type: 'image/png' });
+
         if (!navigator.share || !navigator.canShare || !navigator.canShare({ files: [pngFile] })) {
           capStatus.textContent = 'Browser tidak mendukung berbagi file. Gunakan tombol Download PNG.';
           return;
