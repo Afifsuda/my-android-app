@@ -5,7 +5,7 @@ on:
   workflow_call:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-linux:
@@ -40,10 +40,11 @@ jobs:
           cp README.md dist/Cctvrumah-linux-x86_64/
           tar -C dist -czf dist/Cctvrumah-linux-x86_64.tar.gz Cctvrumah-linux-x86_64
 
-      - name: Upload Linux build
-        uses: actions/upload-artifact@v4
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: Cctvrumah-linux-x86_64
-          path: dist/Cctvrumah-linux-x86_64.tar.gz
-          if-no-files-found: error
-          retention-days: 14
+          tag_name: v${{ github.run_number }}
+          name: Cctvrumah Linux v${{ github.run_number }}
+          generate_release_notes: true
+          files: dist/Cctvrumah-linux-x86_64.tar.gz
+          fail_on_unmatched_files: true
