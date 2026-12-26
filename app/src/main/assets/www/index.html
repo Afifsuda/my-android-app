@@ -317,7 +317,76 @@
       }
     }
 
-    // Path tracing loop murni analitikal dengan NEE (Next Event Estimation) Sun
+    // =========================================================================
+    // PBR Material & Cook-Torrance GGX (aman untuk mediump float / tanpa 32f)
+    // =========================================================================
+    struct Material {
+      vec3 albedo;
+      float metallic;
+      float roughness;
+    };
+
+    vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+      float x = clamp(1.0 - cosTheta, 0.0, 1.0);
+      float x2 = x * x;
+      return F0 + (1.0 - F0) * (x2 * x2 * x);
+    }
+
+    float distributionGGX(float NdotH, float roughness) {
+      float a  = max(roughness * roughness, 0.04);
+      float a2 = max(a * a, 0.002);
+      float d  = NdotH * NdotH * (a2 - 1.0) + 1.0;
+      return a2 / max(3.14159 * d * d, 0.002);
+    }
+
+    float geometrySchlickGGX(float NdotX, float roughness) {
+      float r = roughness + 1.0;
+      float k = (r * r) * 0.125;
+      return NdotX / max(NdotX * (1.0 - k) + k, 0.002);
+    }
+
+    float geometrySmith(float NdotV, float NdotL, float roughness) {
+      return geometrySchlickGGX(NdotV, roughness) * geometrySchlickGGX(NdotL, roughness);
+    }
+
+    vec3 evalCookTorrance(vec3 N, vec3 V, vec3 L, Material mat) {
+      float NdotL = max(dot(N, L), 0.0);
+      float NdotV = max(dot(N, V), 0.002);
+      if (NdotL <= 0.0) return vec3(0.0);
+
+      vec3 H = normalize(V + L);
+      float NdotH = max(dot(N, H), 0.0);
+      float HdotV = max(dot(H, V), 0.0);
+
+      vec3 F0 = mix(vec3(0.04), mat.albedo, mat.metallic);
+      vec3 F  = fresnelSchlick(HdotV, F0);
+      float D = distributionGGX(NdotH, mat.roughness);
+      float G = geometrySmith(NdotV, NdotL, mat.roughness);
+
+      vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 0.005);
+      spec = clamp(spec, vec3(0.0), vec3(10.0));
+
+      vec3 kD = (vec3(1.0) - F) * (1.0 - mat.metallic);
+      vec3 diff = kD * mat.albedo * 0.31831;
+      return (diff + spec) * NdotL;
+    }
+
+    vec3 sampleGGX(vec3 N, float roughness, inout uvec4 rng) {
+      float u1 = rand01(rng);
+      float u2 = rand01(rng);
+      float a  = max(roughness * roughness, 0.04);
+      float a2 = a * a;
+      float phi = 6.28318 * u1;
+      float cosTheta = sqrt(max(0.0, (1.0 - u2) / max(1.0 + (a2 - 1.0) * u2, 0.002)));
+      float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+
+      vec3 ref = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+      vec3 t = normalize(cross(ref, N));
+      vec3 b = cross(N, t);
+      return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + N * cosTheta);
+    }
+
+    // Path tracing loop PBR murni analitikal dengan NEE Sun
     vec3 tracePath(vec3 ro, vec3 rd, vec3 sunDir, inout uvec4 rng) {
       vec3 boxCenter = vec3(0.0, 0.5, 0.0);
       vec3 boxHalf   = vec3(0.5);
@@ -327,8 +396,8 @@
 
       vec3 radiance   = vec3(0.0);
       vec3 throughput = vec3(1.0);
-      float dayFactor = smoothstep(-0.14, 0.08, sunDir.y);
-      vec3 sunColor   = getSunTransmittance(sunDir) * (4.2 * dayFactor);
+      float dayFactor = smoothstep(-0.1, 0.1, sunDir.y);
+      vec3 sunColor   = getSunTransmittance(sunDir) * (4.5 * dayFactor);
 
       const int MAX_BOUNCES = 3;
       for (int b = 0; b < MAX_BOUNCES; b++) {
@@ -353,42 +422,67 @@
         }
 
         if (hitId == 0) {
-          // Hanya tambah piringan matahari pada ray primer (b == 0) agar tidak double-counting NEE
           radiance += throughput * samplePhysicalSky(rd, sunDir, b == 0);
           break;
         }
 
         vec3 p = ro + rd * tHit;
-        vec3 albedo;
+        vec3 V = -rd;
+        Material mat;
+
         if (hitId == 1) {
+          // Plane checkerboard dielectric PBR (ubin terang lebih halus/mengilap)
           float check = mod(floor(p.x) + floor(p.z), 2.0);
-          albedo = mix(vec3(0.32, 0.36, 0.42), vec3(0.62, 0.66, 0.72), check);
+          mat.albedo    = mix(vec3(0.28, 0.31, 0.36), vec3(0.68, 0.72, 0.76), check);
+          mat.metallic  = 0.0;
+          mat.roughness = mix(0.68, 0.28, check);
         } else {
-          albedo = getBoxFaceAlbedo(hitNormal);
+          // Kubus metalik PBR halus agar pantulan langit & matahari terlihat jelas
+          mat.albedo    = getBoxFaceAlbedo(hitNormal);
+          mat.metallic  = 0.75;
+          mat.roughness = 0.20;
         }
 
         vec3 shadowOrigin = p + hitNormal * 0.008;
 
-        // === NEE: Direct Sun Sampling (shadow ray analitikal) ===
+        // === NEE: Direct Sun Sampling (PBR Cook-Torrance + shadow ray analitikal) ===
         if (dayFactor > 0.001) {
           vec3 sunSampleDir = sampleSunCone(sunDir, 0.9982, rng);
-          float ndotl = max(dot(hitNormal, sunSampleDir), 0.0);
-          if (ndotl > 0.0) {
+          if (dot(hitNormal, sunSampleDir) > 0.0) {
             vec3 tmpN;
             float sPlane = intersectFinitePlane(shadowOrigin, sunSampleDir, 0.0, planeHalf, tmpN);
             float sBox   = intersectBox(shadowOrigin, sunSampleDir, boxMin, boxMax, tmpN);
-            bool occluded = (sPlane > 0.0) || (sBox > 0.0);
-            if (!occluded) {
-              // Lambertian BRDF: (albedo / PI) * sunRadiance * NdotL
-              radiance += throughput * (albedo * 0.31831) * sunColor * ndotl;
+            if (sPlane <= 0.0 && sBox <= 0.0) {
+              radiance += throughput * evalCookTorrance(hitNormal, V, sunSampleDir, mat) * sunColor;
             }
           }
         }
 
-        // === Indirect Bounce (cosine-weighted hemisphere) ===
-        throughput *= albedo;
+        // === Indirect Bounce: PBR Importance Sampling (GGX Specular vs Diffuse) ===
+        float NdotV = max(dot(hitNormal, V), 0.002);
+        vec3 F0 = mix(vec3(0.04), mat.albedo, mat.metallic);
+        vec3 F  = fresnelSchlick(NdotV, F0);
+        float specProb = clamp(mix(0.25, 0.92, mat.metallic) + (1.0 - mat.roughness) * 0.20, 0.15, 0.95);
+
+        vec3 newDir;
+        if (rand01(rng) < specProb) {
+          vec3 H = sampleGGX(hitNormal, mat.roughness, rng);
+          newDir = reflect(-V, H);
+          float NdotL = max(dot(hitNormal, newDir), 0.0);
+          if (NdotL <= 0.0) break;
+          float NdotH = max(dot(hitNormal, H), 0.002);
+          float VdotH = max(dot(V, H), 0.002);
+          float G = geometrySmith(NdotV, NdotL, mat.roughness);
+          vec3 weight = F * (G * VdotH / max(NdotH * NdotV * specProb, 0.01));
+          throughput *= clamp(weight, vec3(0.0), vec3(4.0));
+        } else {
+          newDir = randomHemisphere(hitNormal, rng);
+          vec3 kD = (vec3(1.0) - F) * (1.0 - mat.metallic);
+          throughput *= (kD * mat.albedo) / max(1.0 - specProb, 0.1);
+        }
+
         ro = shadowOrigin;
-        rd = randomHemisphere(hitNormal, rng);
+        rd = normalize(newDir);
       }
 
       return radiance;
