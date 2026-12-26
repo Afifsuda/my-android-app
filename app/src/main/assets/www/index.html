@@ -963,7 +963,7 @@
       }
 
       function finishCapture() {
-        // Tone mapping ke kanvas 4K utama lalu ekspor ke WebP (fallback JPEG)
+        // Tone mapping ke kanvas 4K utama lalu ekspor sebagai PNG.
         canvas.width = capW;
         canvas.height = capH;
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -975,17 +975,13 @@
         gl.uniform2f(toneLoc.res, capW, capH);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-        const mime = 'image/webp';
+        const mime = 'image/png';
         canvas.toBlob((blob) => {
-          if (!blob) {
-            canvas.toBlob((jpgBlob) => handleBlob(jpgBlob, 'image/jpeg', 'jpg'), 'image/jpeg', 0.95);
-          } else {
-            handleBlob(blob, mime, 'webp');
-          }
+          handleBlob(blob, mime, 'png');
           destroyRT(curRT);
           destroyRT(accA);
           destroyRT(accB);
-        }, mime, 0.95);
+        }, mime);
       }
 
       function handleBlob(blob, mime, ext) {
