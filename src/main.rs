@@ -4,7 +4,6 @@ use gio::prelude::*;
 use gtk::prelude::*;
 use std::env;
 use std::path::PathBuf;
-use webkit2gtk::prelude::*;
 use webkit2gtk::{LoadEvent, SettingsExt, WebView, WebViewExt};
 
 fn main() {
@@ -21,7 +20,7 @@ fn main() {
 
         let webview = WebView::new();
 
-        if let Some(settings) = webview.settings() {
+        if let Some(settings) = WebViewExt::settings(&webview) {
             settings.set_enable_javascript(true);
             settings.set_enable_developer_extras(false);
         }
