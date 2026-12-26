@@ -93,10 +93,16 @@
       border-color: rgba(255, 255, 255, 0.55);
     }
 
-    #fps {
+    #hud-left {
       position: fixed;
       top: 16px;
       left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 30;
+    }
+    #fps {
       padding: 5px 10px;
       border-radius: 8px;
       background: rgba(0, 0, 0, 0.45);
@@ -104,7 +110,16 @@
       color: rgba(255, 255, 255, 0.9);
       font: 600 12px/1.2 monospace;
       pointer-events: none;
-      z-index: 30;
+    }
+    #capture-btn {
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: rgba(37, 99, 235, 0.85);
+      color: #fff;
+      font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+      cursor: pointer;
+      touch-action: auto;
     }
 
     #sun-panel {
@@ -129,11 +144,84 @@
       accent-color: #f59e0b;
       cursor: pointer;
     }
+
+    /* Overlay render & hasil 4K Share */
+    #capture-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 14, 22, 0.92);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 20px;
+      z-index: 100;
+      color: #fff;
+      text-align: center;
+      touch-action: auto;
+    }
+    #capture-overlay.open {
+      display: flex;
+    }
+    #cap-title {
+      font: 700 15px/1.3 system-ui, sans-serif;
+    }
+    #cap-status {
+      font: 600 12px/1.3 monospace;
+      color: #cbd5e1;
+    }
+    #cap-bar-wrap {
+      width: min(320px, 85vw);
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+    }
+    #cap-bar {
+      width: 0%;
+      height: 100%;
+      background: #3b82f6;
+      transition: width 0.1s linear;
+    }
+    #cap-preview {
+      max-width: 92vw;
+      max-height: 55vh;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      display: none;
+      background: #000;
+    }
+    #cap-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .cap-btn {
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+      font: 600 13px/1.2 system-ui, sans-serif;
+      cursor: pointer;
+    }
+    .cap-btn.primary {
+      background: #2563eb;
+      border-color: #60a5fa;
+    }
+    .cap-btn.hidden {
+      display: none;
+    }
   </style>
 </head>
 <body>
   <canvas id="gl"></canvas>
-  <div id="fps">FPS: -- | 10 spp</div>
+  <div id="hud-left">
+    <div id="fps">FPS: -- | 10 spp</div>
+    <button id="capture-btn" type="button">Share 4K (1024 spp)</button>
+  </div>
   <div id="sun-panel">
     <span id="sun-label">Sun: 24°</span>
     <input id="sun-slider" type="range" min="-6" max="85" step="1" value="24" />
@@ -147,6 +235,17 @@
   <div id="alt-controls">
     <div id="btn-up" class="alt-btn">▲</div>
     <div id="btn-down" class="alt-btn">▼</div>
+  </div>
+
+  <div id="capture-overlay">
+    <div id="cap-title">Render 4K · 1024 SPP</div>
+    <div id="cap-status">Menyiapkan buffer 4K...</div>
+    <div id="cap-bar-wrap"><div id="cap-bar"></div></div>
+    <img id="cap-preview" alt="Hasil render 4K" />
+    <div id="cap-actions">
+      <button id="cap-share" class="cap-btn primary hidden" type="button">Bagikan (Share)</button>
+      <button id="cap-close" class="cap-btn" type="button">Batal / Tutup</button>
+    </div>
   </div>
 
   <script>
@@ -164,6 +263,11 @@
       throw new Error('WebGL2 unsupported');
     }
 
+    const hasHalfFloatFBO = !!(
+      gl.getExtension('EXT_color_buffer_half_float') ||
+      gl.getExtension('EXT_color_buffer_float')
+    );
+
     const vsSource = `#version 300 es
     precision mediump float;
     const vec2 POS[3] = vec2[3](
@@ -176,7 +280,7 @@
     }
     `;
 
-    // Path Tracer Ringan (tanpa akumulasi & tanpa material berat, mediump float + highp int)
+    // Path Tracer Ringan (mediump float + highp int, TANPA 32f)
     const fsSource = `#version 300 es
     precision mediump float;
     precision highp int;
@@ -191,6 +295,7 @@
     uniform float uMetallic;
     uniform int uSamples;
     uniform uint uFrame;
+    uniform int uOutputLinear;
 
     out vec4 fragColor;
 
@@ -262,7 +367,6 @@
       return normalize(t * x + b * y + n * z);
     }
 
-    // Analitikal Ray-Plane FINITE (6 x 6)
     float intersectFinitePlane(vec3 ro, vec3 rd, float planeY, float halfSize, out vec3 outNormal) {
       if (abs(rd.y) < 0.001) return -1.0;
       float t = (planeY - ro.y) / rd.y;
@@ -273,7 +377,6 @@
       return t;
     }
 
-    // Analitikal Ray-Cube (AABB slab method)
     float intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax, out vec3 outNormal) {
       vec3 safeRd = vec3(
         abs(rd.x) < 0.001 ? (rd.x < 0.0 ? -0.001 : 0.001) : rd.x,
@@ -318,7 +421,6 @@
       }
     }
 
-    // PBR ringan (Fresnel Schlick + GGX) untuk kedua objek (kubus & plane)
     vec3 evalSimplePBR(vec3 N, vec3 V, vec3 L, vec3 albedo, float metallic, float roughness) {
       float NdotL = max(dot(N, L), 0.0);
       float NdotV = max(dot(N, V), 0.002);
@@ -360,7 +462,6 @@
       return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + N * cosTheta);
     }
 
-    // Path tracing ringan murni analitikal + NEE Sun + slider Roughness & Metallic
     vec3 tracePath(vec3 ro, vec3 rd, vec3 sunDir, inout uvec4 rng) {
       vec3 boxCenter = vec3(0.0, 0.5, 0.0);
       vec3 boxHalf   = vec3(0.5);
@@ -415,7 +516,6 @@
 
         vec3 shadowOrigin = p + hitNormal * 0.008;
 
-        // NEE Direct Sun Sampling
         if (dayFactor > 0.001) {
           vec3 sunSampleDir = sampleSunCone(sunDir, 0.9982, rng);
           if (dot(hitNormal, sunSampleDir) > 0.0) {
@@ -428,7 +528,6 @@
           }
         }
 
-        // Indirect bounce: specular GGX vs diffuse sesuai metallic & roughness
         vec3 F0 = mix(vec3(0.04), albedo, metal);
         float NdotV = max(dot(hitNormal, V), 0.002);
         float fx = clamp(1.0 - NdotV, 0.0, 1.0);
@@ -447,9 +546,7 @@
           rd = randomHemisphere(hitNormal, rng);
         }
 
-        // Early exit untuk ray yang kontribusinya sudah terlalu kecil
         if (b > 0 && max(throughput.r, max(throughput.g, throughput.b)) < 0.04) break;
-
         ro = shadowOrigin;
       }
 
@@ -465,7 +562,7 @@
       vec3 acc = vec3(0.0);
       int spp = uSamples;
 
-      for (int s = 0; s < 10; s++) {
+      for (int s = 0; s < 16; s++) {
         if (s >= spp) break;
         vec2 jitter = vec2(rand01(rng), rand01(rng)) - 0.5;
         vec2 uv = (gl_FragCoord.xy + jitter - 0.5 * res) * invMinRes;
@@ -474,6 +571,37 @@
       }
 
       vec3 col = acc * (1.0 / float(max(spp, 1)));
+      if (uOutputLinear == 0) {
+        col = col / (col + vec3(1.0));
+        col = pow(max(col, vec3(0.0)), vec3(0.4545));
+      }
+      fragColor = vec4(col, 1.0);
+    }
+    `;
+
+    // Shader gabungan untuk akumulasi 4K offscreen (ping-pong RGBA16F)
+    const blendFsSource = `#version 300 es
+    precision mediump float;
+    uniform sampler2D uPrev;
+    uniform sampler2D uCur;
+    uniform float uWeight;
+    uniform vec2 uResolution;
+    out vec4 fragColor;
+    void main() {
+      vec2 uv = gl_FragCoord.xy / uResolution;
+      vec3 p = texture(uPrev, uv).rgb;
+      vec3 c = texture(uCur, uv).rgb;
+      fragColor = vec4(mix(p, c, uWeight), 1.0);
+    }
+    `;
+
+    const tonemapFsSource = `#version 300 es
+    precision mediump float;
+    uniform sampler2D uTex;
+    uniform vec2 uResolution;
+    out vec4 fragColor;
+    void main() {
+      vec3 col = texture(uTex, gl_FragCoord.xy / uResolution).rgb;
       col = col / (col + vec3(1.0));
       col = pow(max(col, vec3(0.0)), vec3(0.4545));
       fragColor = vec4(col, 1.0);
@@ -492,13 +620,20 @@
       return s;
     }
 
-    const program = gl.createProgram();
-    gl.attachShader(program, createShader(gl.VERTEX_SHADER, vsSource));
-    gl.attachShader(program, createShader(gl.FRAGMENT_SHADER, fsSource));
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(program));
+    function makeProgram(vs, fs) {
+      const p = gl.createProgram();
+      gl.attachShader(p, createShader(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, createShader(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(p));
+      }
+      return p;
     }
+
+    const program = makeProgram(vsSource, fsSource);
+    const blendProg = makeProgram(vsSource, blendFsSource);
+    const toneProg = makeProgram(vsSource, tonemapFsSource);
 
     const uResolution = gl.getUniformLocation(program, 'uResolution');
     const uCamPos = gl.getUniformLocation(program, 'uCamPos');
@@ -510,10 +645,21 @@
     const uMetallic = gl.getUniformLocation(program, 'uMetallic');
     const uSamples = gl.getUniformLocation(program, 'uSamples');
     const uFrame = gl.getUniformLocation(program, 'uFrame');
+    const uOutputLinear = gl.getUniformLocation(program, 'uOutputLinear');
+
+    const blendLoc = {
+      prev: gl.getUniformLocation(blendProg, 'uPrev'),
+      cur: gl.getUniformLocation(blendProg, 'uCur'),
+      weight: gl.getUniformLocation(blendProg, 'uWeight'),
+      res: gl.getUniformLocation(blendProg, 'uResolution')
+    };
+    const toneLoc = {
+      tex: gl.getUniformLocation(toneProg, 'uTex'),
+      res: gl.getUniformLocation(toneProg, 'uResolution')
+    };
 
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
-    gl.useProgram(program);
 
     const sunAzim = -0.68;
     let sunElevDeg = 24;
@@ -587,6 +733,7 @@
     let fpsFrames = 0;
     let fpsLast = performance.now();
     let activeSamples = 10;
+    let isCapturing = false;
 
     function updateFps(now) {
       fpsFrames++;
@@ -599,8 +746,8 @@
       }
     }
 
-    // Dynamic resolution + adaptive SPP: halus saat gerak/drag, tajam saat diam
     function render(fastMode = false) {
+      if (isCapturing) return;
       const baseScale = fastMode ? 0.55 : 0.85;
       const w = Math.max(240, Math.floor(canvas.clientWidth * baseScale));
       const h = Math.max(240, Math.floor(canvas.clientHeight * baseScale));
@@ -615,6 +762,8 @@
       const s = getSunDir();
       frameCount = (frameCount + 1) >>> 0;
 
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.useProgram(program);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform2f(uResolution, canvas.width, canvas.height);
       gl.uniform3f(uCamPos, camPos[0], camPos[1], camPos[2]);
@@ -626,13 +775,13 @@
       gl.uniform1f(uMetallic, metallicVal);
       gl.uniform1i(uSamples, activeSamples);
       gl.uniform1ui(uFrame, frameCount);
+      gl.uniform1i(uOutputLinear, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       updateFps(performance.now());
     }
 
     let rafId = 0;
     let lastTime = 0;
-    let wasFast = false;
 
     function isInteracting() {
       return Math.abs(joyInput.x) > 0.001 || Math.abs(joyInput.y) > 0.001 || altInput !== 0 || lookPointerId !== null;
@@ -640,6 +789,7 @@
 
     function tick(now) {
       rafId = 0;
+      if (isCapturing) return;
       const dt = Math.min((now - lastTime) * 0.001, 0.05);
       lastTime = now;
 
@@ -658,23 +808,234 @@
       }
 
       render(fast);
-      wasFast = fast;
-
       if (moving) {
         rafId = requestAnimationFrame(tick);
-      } else if (wasFast) {
-        // Setelah berhenti gerak, render 1 frame tajam 10 spp
-        wasFast = false;
       }
     }
 
     function ensureLoop() {
-      if (!rafId) {
+      if (!rafId && !isCapturing) {
         lastTime = performance.now();
         rafId = requestAnimationFrame(tick);
       }
     }
 
+    // === Jepret 4K · 1024 SPP di posisi kamera yang sama (chunked agar anti-crash) ===
+    const capOverlay = document.getElementById('capture-overlay');
+    const capStatus = document.getElementById('cap-status');
+    const capBar = document.getElementById('cap-bar');
+    const capPreview = document.getElementById('cap-preview');
+    const capShareBtn = document.getElementById('cap-share');
+    const capCloseBtn = document.getElementById('cap-close');
+    const captureBtn = document.getElementById('capture-btn');
+
+    let cancelCapture = false;
+    let lastCapturedFile = null;
+    let lastPreviewUrl = null;
+
+    function createRT(w, h) {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (hasHalfFloatFBO) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return { tex, fbo };
+    }
+
+    function destroyRT(rt) {
+      if (!rt) return;
+      gl.deleteTexture(rt.tex);
+      gl.deleteFramebuffer(rt.fbo);
+    }
+
+    async function runCapture4K() {
+      if (isCapturing) return;
+      isCapturing = true;
+      cancelCapture = false;
+      lastCapturedFile = null;
+
+      if (lastPreviewUrl) {
+        URL.revokeObjectURL(lastPreviewUrl);
+        lastPreviewUrl = null;
+      }
+
+      const isPortrait = canvas.clientHeight > canvas.clientWidth;
+      const capW = isPortrait ? 2160 : 3840;
+      const capH = isPortrait ? 3840 : 2160;
+      const totalSPP = 1024;
+      const chunkSPP = 8; // 8 spp × 128 pass = 1024 spp (aman anti-crash GPU)
+      const totalPasses = totalSPP / chunkSPP;
+
+      capOverlay.classList.add('open');
+      capPreview.style.display = 'none';
+      capShareBtn.classList.add('hidden');
+      capBar.style.width = '0%';
+      capStatus.textContent = `Menyiapkan ${capW}×${capH} · 0 / ${totalSPP} spp`;
+
+      // Kunci snapshot kamera & parameter saat tombol ditekan
+      const snapPos = [...camPos];
+      const snapBasis = getCameraBasis();
+      const snapSun = getSunDir();
+      const snapRough = roughnessVal;
+      const snapMetal = metallicVal;
+
+      const curRT = createRT(capW, capH);
+      const accA = createRT(capW, capH);
+      const accB = createRT(capW, capH);
+      let readRT = accA;
+      let writeRT = accB;
+
+      let pass = 0;
+      const startFrame = frameCount;
+
+      function stepCapture() {
+        if (cancelCapture) {
+          cleanup();
+          return;
+        }
+
+        // 1. Render chunkSPP sampel ke curRT (linear)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, curRT.fbo);
+        gl.viewport(0, 0, capW, capH);
+        gl.useProgram(program);
+        gl.uniform2f(uResolution, capW, capH);
+        gl.uniform3f(uCamPos, snapPos[0], snapPos[1], snapPos[2]);
+        gl.uniform3f(uCamForward, snapBasis.forward[0], snapBasis.forward[1], snapBasis.forward[2]);
+        gl.uniform3f(uCamRight, snapBasis.right[0], snapBasis.right[1], snapBasis.right[2]);
+        gl.uniform3f(uCamUp, snapBasis.up[0], snapBasis.up[1], snapBasis.up[2]);
+        gl.uniform3f(uSunDir, snapSun[0], snapSun[1], snapSun[2]);
+        gl.uniform1f(uRoughness, snapRough);
+        gl.uniform1f(uMetallic, snapMetal);
+        gl.uniform1i(uSamples, chunkSPP);
+        gl.uniform1ui(uFrame, (startFrame + pass * 17 + 1) >>> 0);
+        gl.uniform1i(uOutputLinear, 1);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        // 2. Akumulasi curRT ke writeRT
+        gl.bindFramebuffer(gl.FRAMEBUFFER, writeRT.fbo);
+        gl.viewport(0, 0, capW, capH);
+        gl.useProgram(blendProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, readRT.tex);
+        gl.uniform1i(blendLoc.prev, 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, curRT.tex);
+        gl.uniform1i(blendLoc.cur, 1);
+        gl.uniform1f(blendLoc.weight, 1.0 / (pass + 1));
+        gl.uniform2f(blendLoc.res, capW, capH);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        const tmp = readRT;
+        readRT = writeRT;
+        writeRT = tmp;
+        pass++;
+
+        const doneSPP = pass * chunkSPP;
+        const pct = Math.round((pass / totalPasses) * 100);
+        capBar.style.width = `${pct}%`;
+        capStatus.textContent = `Rendering ${capW}×${capH} · ${doneSPP} / ${totalSPP} spp (${pct}%)`;
+
+        if (pass < totalPasses) {
+          requestAnimationFrame(stepCapture);
+        } else {
+          finishCapture();
+        }
+      }
+
+      function finishCapture() {
+        // Tone mapping ke kanvas 4K utama lalu ekspor ke WebP (fallback JPEG)
+        canvas.width = capW;
+        canvas.height = capH;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, capW, capH);
+        gl.useProgram(toneProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, readRT.tex);
+        gl.uniform1i(toneLoc.tex, 0);
+        gl.uniform2f(toneLoc.res, capW, capH);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        const mime = 'image/webp';
+        canvas.toBlob((blob) => {
+          if (!blob) {
+            canvas.toBlob((jpgBlob) => handleBlob(jpgBlob, 'image/jpeg', 'jpg'), 'image/jpeg', 0.95);
+          } else {
+            handleBlob(blob, mime, 'webp');
+          }
+          destroyRT(curRT);
+          destroyRT(accA);
+          destroyRT(accB);
+        }, mime, 0.95);
+      }
+
+      function handleBlob(blob, mime, ext) {
+        if (!blob) {
+          capStatus.textContent = 'Gagal mengonversi hasil 4K.';
+          return;
+        }
+        const fileName = `shader-4k-1024spp.${ext}`;
+        lastCapturedFile = new File([blob], fileName, { type: mime });
+        lastPreviewUrl = URL.createObjectURL(blob);
+        capPreview.src = lastPreviewUrl;
+        capPreview.style.display = 'block';
+        capStatus.textContent = `Selesai! ${capW}×${capH} · 1024 spp (${(blob.size / 1024 / 1024).toFixed(2)} MB)`;
+        capShareBtn.classList.remove('hidden');
+      }
+
+      function cleanup() {
+        destroyRT(curRT);
+        destroyRT(accA);
+        destroyRT(accB);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        capOverlay.classList.remove('open');
+        isCapturing = false;
+        ensureLoop();
+      }
+
+      capCloseBtn.onclick = () => {
+        cancelCapture = true;
+        cleanup();
+      };
+
+      requestAnimationFrame(stepCapture);
+    }
+
+    capShareBtn.addEventListener('click', async () => {
+      if (!lastCapturedFile) return;
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [lastCapturedFile] })) {
+          await navigator.share({
+            files: [lastCapturedFile],
+            title: 'Shader 4K 1024 SPP'
+          });
+        } else if (navigator.share) {
+          await navigator.share({
+            files: [lastCapturedFile],
+            title: 'Shader 4K 1024 SPP'
+          });
+        } else {
+          capStatus.textContent = 'Browser tidak mendukung Share file — tekan lama gambar di atas.';
+        }
+      } catch (err) {
+        if (err && err.name !== 'AbortError') {
+          capStatus.textContent = 'Share dibatalkan atau gagal — tekan lama gambar di atas.';
+        }
+      }
+    });
+
+    captureBtn.addEventListener('click', runCapture4K);
+
+    // === Kontrol Drone ===
     const joyBase = document.getElementById('joy-base');
     const joyKnob = document.getElementById('joy-knob');
     const maxRadius = 38;
@@ -789,7 +1150,7 @@
     bindAltButton(document.getElementById('btn-down'), -1);
 
     window.addEventListener('resize', () => ensureLoop());
-    render();
+    render(false);
   </script>
 </body>
 </html>
