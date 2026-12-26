@@ -99,9 +99,9 @@
       left: 16px;
       padding: 5px 10px;
       border-radius: 8px;
-      background: rgba(0, 0, 0, 0.45);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      color: rgba(255, 255, 255, 0.9);
+      background: rgba(0, 0, 0, 0.48);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: rgba(255, 255, 255, 0.92);
       font: 600 12px/1.2 monospace;
       pointer-events: none;
       z-index: 30;
@@ -113,8 +113,8 @@
       right: 16px;
       padding: 8px 12px;
       border-radius: 10px;
-      background: rgba(0, 0, 0, 0.45);
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(0, 0, 0, 0.48);
+      border: 1px solid rgba(255, 255, 255, 0.18);
       color: rgba(255, 255, 255, 0.92);
       font: 600 11px/1.2 monospace;
       display: flex;
@@ -133,7 +133,7 @@
 </head>
 <body>
   <canvas id="gl"></canvas>
-  <div id="fps">FPS: -- | 10 spp</div>
+  <div id="fps">FPS: -- | SPP: 0</div>
   <div id="sun-panel">
     <span id="sun-label">Sun: 24°</span>
     <input id="sun-slider" type="range" min="-6" max="85" step="1" value="24" />
@@ -154,6 +154,12 @@
       throw new Error('WebGL2 unsupported');
     }
 
+    // Cek dukungan FBO setengah-presisi (RGBA16F, bukan 32f) untuk akumulasi progresif murni
+    const hasHalfFloatFBO = !!(
+      gl.getExtension('EXT_color_buffer_half_float') ||
+      gl.getExtension('EXT_color_buffer_float')
+    );
+
     const vsSource = `#version 300 es
     precision mediump float;
     const vec2 POS[3] = vec2[3](
@@ -166,8 +172,8 @@
     }
     `;
 
-    // Tanpa highp float (bukan 32f): mediump float (16f) + highp int untuk bit-math PCG4D
-    const fsSource = `#version 300 es
+    // Path Tracer Spektral Murni (mediump float 16f + highp int uint, TANPA 32f)
+    const ptFsSource = `#version 300 es
     precision mediump float;
     precision highp int;
 
@@ -178,6 +184,9 @@
     uniform vec3 uCamUp;
     uniform vec3 uSunDir;
     uniform uint uFrame;
+    uniform int uAccumCount;
+    uniform sampler2D uPrevTex;
+    uniform int uUseAccum;
 
     out vec4 fragColor;
 
@@ -202,13 +211,28 @@
       return float(rng.x >> 21u) * (1.0 / 2047.0);
     }
 
-    // Warna matahari sederhana berdasarkan elevasi (tanpa kalkulasi atmosfer berat)
-    vec3 getSunTransmittance(vec3 sunDir) {
+    // Konversi panjang gelombang spektral kontinu [0, 1] (~400nm ungu/biru -> 700nm merah) ke RGB
+    vec3 spectralToRGB(float w) {
+      float r = smoothstep(0.45, 0.72, w) + 0.35 * (1.0 - smoothstep(0.0, 0.22, w));
+      float g = smoothstep(0.15, 0.42, w) * (1.0 - smoothstep(0.62, 0.88, w));
+      float b = 1.0 - smoothstep(0.28, 0.56, w);
+      return max(vec3(r, g, b), vec3(0.0)) * 2.15;
+    }
+
+    // Persamaan Cauchy untuk indeks bias dispersi kontinu kaca kristal (Abbe tinggi -> pelangi jelas)
+    float cauchyIOR(float w) {
+      // w = 0 (biru ~400nm) -> IOR lebih tinggi (~1.66)
+      // w = 1 (merah ~700nm) -> IOR lebih rendah (~1.42)
+      float invL2 = mix(1.0 / (0.40 * 0.40), 1.0 / (0.70 * 0.70), w);
+      return 1.31 + 0.056 * invL2;
+    }
+
+    // Warna matahari sederhana berdasarkan elevasi
+    vec3 getSunColor(vec3 sunDir) {
       float h = clamp(sunDir.y * 2.5, 0.0, 1.0);
       return mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.98, 0.92), h);
     }
 
-    // Sampling arah dalam kerucut matahari untuk NEE (soft shadow)
     vec3 sampleSunCone(vec3 sunDir, float cosMax, inout uvec4 rng) {
       float u1 = rand01(rng);
       float u2 = rand01(rng);
@@ -222,23 +246,22 @@
       return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + sunDir * cosTheta);
     }
 
-    // Background gradien biru-putih sederhana + piringan matahari opsional untuk NEE
-    vec3 samplePhysicalSky(vec3 rd, vec3 sunDir, bool includeSunDisk) {
+    // Background gradien biru-putih bersih + piringan matahari untuk ray primer / refraksi kaca
+    vec3 sampleSky(vec3 rd, vec3 sunDir, bool includeSunDisk) {
       float t = clamp(rd.y * 0.85 + 0.15, 0.0, 1.0);
       vec3 bottomWhite = vec3(0.92, 0.96, 1.0);
-      vec3 topBlue     = vec3(0.20, 0.48, 0.92);
+      vec3 topBlue     = vec3(0.18, 0.46, 0.94);
       vec3 sky = mix(bottomWhite, topBlue, t);
 
       if (includeSunDisk && sunDir.y > -0.1) {
         float cosTheta = dot(rd, sunDir);
-        float sunDisk = smoothstep(0.9982, 0.9992, cosTheta);
-        sky += getSunTransmittance(sunDir) * sunDisk * 8.0;
+        float sunDisk = smoothstep(0.9978, 0.9991, cosTheta);
+        sky += getSunColor(sunDir) * sunDisk * 12.0;
       }
 
       return sky;
     }
 
-    // Arah acak hemisphere (cosine-weighted)
     vec3 randomHemisphere(vec3 n, inout uvec4 rng) {
       float u1 = rand01(rng);
       float u2 = rand01(rng);
@@ -255,7 +278,7 @@
       return normalize(t * x + b * y + n * z);
     }
 
-    // Analitikal Ray-Plane FINITE (y = planeY, |x| <= halfSize, |z| <= halfSize)
+    // Analitikal Ray-Plane FINITE (6 x 6)
     float intersectFinitePlane(vec3 ro, vec3 rd, float planeY, float halfSize, out vec3 outNormal) {
       if (abs(rd.y) < 0.001) return -1.0;
       float t = (planeY - ro.y) / rd.y;
@@ -266,7 +289,7 @@
       return t;
     }
 
-    // Analitikal Ray-Cube (AABB slab method, aman untuk mediump float)
+    // Analitikal Ray-Cube (AABB slab method)
     float intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax, out vec3 outNormal) {
       vec3 safeRd = vec3(
         abs(rd.x) < 0.001 ? (rd.x < 0.0 ? -0.001 : 0.001) : rd.x,
@@ -301,19 +324,6 @@
       return t;
     }
 
-    vec3 getBoxFaceAlbedo(vec3 n) {
-      if (abs(n.x) > 0.5) {
-        return n.x > 0.0 ? vec3(0.92, 0.34, 0.34) : vec3(0.88, 0.52, 0.24);
-      } else if (abs(n.y) > 0.5) {
-        return n.y > 0.0 ? vec3(0.36, 0.80, 0.52) : vec3(0.24, 0.56, 0.40);
-      } else {
-        return n.z > 0.0 ? vec3(0.32, 0.58, 0.96) : vec3(0.62, 0.42, 0.92);
-      }
-    }
-
-    // =========================================================================
-    // PBR Material & Cook-Torrance GGX (aman untuk mediump float / tanpa 32f)
-    // =========================================================================
     struct Material {
       vec3 albedo;
       float metallic;
@@ -361,8 +371,7 @@
       spec = clamp(spec, vec3(0.0), vec3(10.0));
 
       vec3 kD = (vec3(1.0) - F) * (1.0 - mat.metallic);
-      vec3 diff = kD * mat.albedo * 0.31831;
-      return (diff + spec) * NdotL;
+      return (kD * mat.albedo * 0.31831 + spec) * NdotL;
     }
 
     vec3 sampleGGX(vec3 N, float roughness, inout uvec4 rng) {
@@ -380,7 +389,7 @@
       return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + N * cosTheta);
     }
 
-    // Path tracing loop PBR analitikal: Kubus Glass Transmisi + Dispersi (Hero Wavelength) + Plane PBR + NEE Sun
+    // Path tracing spektral murni: tanpa trik specular palsu, semua pantulan & dispersi asli
     vec3 tracePath(vec3 ro, vec3 rd, vec3 sunDir, inout uvec4 rng) {
       vec3 boxCenter = vec3(0.0, 0.5, 0.0);
       vec3 boxHalf   = vec3(0.5);
@@ -388,28 +397,18 @@
       vec3 boxMax    = boxCenter + boxHalf;
       float planeHalf = 3.0;
 
-      // Pilih 1 kanal warna (R / G / B) secara acak untuk efek dispersi prismatik nyata
-      float chPick = rand01(rng);
-      vec3 dispMask;
-      float glassIor;
-      if (chPick < 0.3333) {
-        dispMask = vec3(1.0, 0.0, 0.0);
-        glassIor = 1.42; // Merah (pembiasan lebih kecil)
-      } else if (chPick < 0.6666) {
-        dispMask = vec3(0.0, 1.0, 0.0);
-        glassIor = 1.50; // Hijau
-      } else {
-        dispMask = vec3(0.0, 0.0, 1.0);
-        glassIor = 1.62; // Biru (pembiasan lebih besar)
-      }
+      // Panjang gelombang spektral kontinu per ray (Cauchy dispersion)
+      float wavelength = rand01(rng);
+      float glassIor = cauchyIOR(wavelength);
       bool dispersed = false;
+      bool specularChain = true; // ray yang hanya memantul/membias di kaca boleh lihat matahari langsung
 
       vec3 radiance   = vec3(0.0);
       vec3 throughput = vec3(1.0);
       float dayFactor = smoothstep(-0.1, 0.1, sunDir.y);
-      vec3 sunColor   = getSunTransmittance(sunDir) * (4.5 * dayFactor);
+      vec3 sunColor   = getSunColor(sunDir) * (4.5 * dayFactor);
 
-      const int MAX_BOUNCES = 5;
+      const int MAX_BOUNCES = 8;
       for (int b = 0; b < MAX_BOUNCES; b++) {
         vec3 nPlane;
         vec3 nBox;
@@ -432,28 +431,27 @@
         }
 
         if (hitId == 0) {
-          radiance += throughput * samplePhysicalSky(rd, sunDir, b == 0);
+          radiance += throughput * sampleSky(rd, sunDir, specularChain);
           break;
         }
 
         vec3 p = ro + rd * tHit;
         vec3 V = -rd;
 
-        // === Material 2: GLASS TRANSMISI + DISPERSI ===
+        // === Material 2: KACA KRISTAL MURNI (Refleksi, Refraksi, TIR & Dispersi Cauchy) ===
         if (hitId == 2) {
           bool frontFace = dot(rd, hitNormal) < 0.0;
           vec3 N = frontFace ? hitNormal : -hitNormal;
           float eta = frontFace ? (1.0 / glassIor) : glassIor;
 
-          // Aktifkan mask dispersi saat pertama kali masuk ke kaca
           if (!dispersed) {
-            throughput *= dispMask * 3.0;
+            throughput *= spectralToRGB(wavelength);
             dispersed = true;
           }
 
-          // Atenuasi kaca bening sangat tipis saat keluar
+          // Atenuasi Beer-Lambert kristal bening sangat tipis saat melintasi kaca
           if (!frontFace) {
-            throughput *= exp(-vec3(0.04, 0.02, 0.01) * tHit);
+            throughput *= exp(-vec3(0.03, 0.015, 0.008) * tHit);
           }
 
           float cosI = clamp(dot(V, N), 0.0, 1.0);
@@ -464,36 +462,28 @@
           vec3 refrDir = refract(rd, N, eta);
           bool tir = dot(refrDir, refrDir) < 0.001;
 
-          // Specular highlight matahari halus di permukaan luar kaca
-          if (frontFace && dayFactor > 0.001) {
-            vec3 H = normalize(V + sunDir);
-            float NdotH = max(dot(N, H), 0.0);
-            float spec = distributionGGX(NdotH, 0.06) * fresnel;
-            radiance += throughput * min(spec, 6.0) * sunColor * 0.25;
-          }
-
           if (tir || rand01(rng) < fresnel) {
             rd = normalize(reflect(rd, N));
-            ro = p + N * 0.008;
+            ro = p + N * 0.005;
           } else {
             rd = normalize(refrDir);
-            ro = p - N * 0.008;
+            ro = p - N * 0.005;
           }
           continue;
         }
 
-        // === Material 1: Plane checkerboard dielectric PBR ===
+        // === Material 1: Plane PBR checkerboard ===
         float check = mod(floor(p.x) + floor(p.z), 2.0);
         Material mat;
-        mat.albedo    = mix(vec3(0.28, 0.31, 0.36), vec3(0.68, 0.72, 0.76), check);
+        mat.albedo    = mix(vec3(0.24, 0.27, 0.32), vec3(0.70, 0.74, 0.79), check);
         mat.metallic  = 0.0;
-        mat.roughness = mix(0.68, 0.28, check);
+        mat.roughness = mix(0.66, 0.26, check);
 
-        vec3 shadowOrigin = p + hitNormal * 0.008;
+        vec3 shadowOrigin = p + hitNormal * 0.006;
 
         // NEE Direct Sun Sampling
         if (dayFactor > 0.001) {
-          vec3 sunSampleDir = sampleSunCone(sunDir, 0.9982, rng);
+          vec3 sunSampleDir = sampleSunCone(sunDir, 0.9978, rng);
           if (dot(hitNormal, sunSampleDir) > 0.0) {
             vec3 tmpN;
             float sPlane = intersectFinitePlane(shadowOrigin, sunSampleDir, 0.0, planeHalf, tmpN);
@@ -505,6 +495,7 @@
         }
 
         // Indirect Bounce (GGX Specular vs Diffuse)
+        specularChain = false;
         float NdotV = max(dot(hitNormal, V), 0.002);
         vec3 F0 = vec3(0.04);
         vec3 F  = fresnelSchlick(NdotV, F0);
@@ -531,7 +522,7 @@
         rd = normalize(newDir);
       }
 
-      return radiance;
+      return clamp(radiance, vec3(0.0), vec3(24.0));
     }
 
     void main() {
@@ -549,8 +540,27 @@
         acc += tracePath(uCamPos, rd, uSunDir, rng);
       }
 
-      vec3 col = acc * (1.0 / float(SAMPLES));
-      // Tone mapping Reinhard + koreksi gamma sRGB
+      vec3 cur = acc * (1.0 / float(SAMPLES));
+
+      if (uUseAccum == 1 && uAccumCount > 0) {
+        vec2 st = gl_FragCoord.xy / res;
+        vec3 prev = texture(uPrevTex, st).rgb;
+        float w = 1.0 / float(uAccumCount + 1);
+        fragColor = vec4(mix(prev, cur, w), 1.0);
+      } else {
+        fragColor = vec4(cur, 1.0);
+      }
+    }
+    `;
+
+    // Pass akhir: Tone mapping Reinhard + Koreksi Gamma sRGB (mediump float)
+    const displayFsSource = `#version 300 es
+    precision mediump float;
+    uniform sampler2D uTex;
+    uniform vec2 uResolution;
+    out vec4 fragColor;
+    void main() {
+      vec3 col = texture(uTex, gl_FragCoord.xy / uResolution).rgb;
       col = col / (col + vec3(1.0));
       col = pow(max(col, vec3(0.0)), vec3(0.4545));
       fragColor = vec4(col, 1.0);
@@ -569,27 +579,79 @@
       return s;
     }
 
-    const program = gl.createProgram();
-    gl.attachShader(program, createShader(gl.VERTEX_SHADER, vsSource));
-    gl.attachShader(program, createShader(gl.FRAGMENT_SHADER, fsSource));
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(program));
+    function makeProgram(vs, fs) {
+      const p = gl.createProgram();
+      gl.attachShader(p, createShader(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, createShader(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(p));
+      }
+      return p;
     }
 
-    const uResolution = gl.getUniformLocation(program, 'uResolution');
-    const uCamPos = gl.getUniformLocation(program, 'uCamPos');
-    const uCamForward = gl.getUniformLocation(program, 'uCamForward');
-    const uCamRight = gl.getUniformLocation(program, 'uCamRight');
-    const uCamUp = gl.getUniformLocation(program, 'uCamUp');
-    const uSunDir = gl.getUniformLocation(program, 'uSunDir');
-    const uFrame = gl.getUniformLocation(program, 'uFrame');
+    const ptProg = makeProgram(vsSource, ptFsSource);
+    const dispProg = makeProgram(vsSource, displayFsSource);
+
+    const ptLoc = {
+      res: gl.getUniformLocation(ptProg, 'uResolution'),
+      camPos: gl.getUniformLocation(ptProg, 'uCamPos'),
+      camFwd: gl.getUniformLocation(ptProg, 'uCamForward'),
+      camRight: gl.getUniformLocation(ptProg, 'uCamRight'),
+      camUp: gl.getUniformLocation(ptProg, 'uCamUp'),
+      sunDir: gl.getUniformLocation(ptProg, 'uSunDir'),
+      frame: gl.getUniformLocation(ptProg, 'uFrame'),
+      accumCount: gl.getUniformLocation(ptProg, 'uAccumCount'),
+      prevTex: gl.getUniformLocation(ptProg, 'uPrevTex'),
+      useAccum: gl.getUniformLocation(ptProg, 'uUseAccum')
+    };
+    const dispLoc = {
+      tex: gl.getUniformLocation(dispProg, 'uTex'),
+      res: gl.getUniformLocation(dispProg, 'uResolution')
+    };
 
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
-    gl.useProgram(program);
 
-    // State matahari (elevasi bisa digeser langsung lewat slider)
+    // Ping-pong FBO RGBA16F (setengah-presisi, bukan 32f)
+    let pingPong = [];
+    let fboW = 0;
+    let fboH = 0;
+    let readIdx = 0;
+    let accumCount = 0;
+    const maxAccumFrames = 120; // otomatis berhenti di 1.200 SPP biar hemat daya
+
+    function createRenderTarget(w, h) {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return { tex, fbo };
+    }
+
+    function ensureTargets(w, h) {
+      if (!hasHalfFloatFBO) return;
+      if (w === fboW && h === fboH && pingPong.length === 2) return;
+      for (const rt of pingPong) {
+        gl.deleteTexture(rt.tex);
+        gl.deleteFramebuffer(rt.fbo);
+      }
+      pingPong = [createRenderTarget(w, h), createRenderTarget(w, h)];
+      fboW = w;
+      fboH = h;
+      accumCount = 0;
+      readIdx = 0;
+    }
+
+    // State matahari
     const sunAzim = -0.68;
     let sunElevDeg = 24;
     const sunSlider = document.getElementById('sun-slider');
@@ -601,16 +663,21 @@
       return [ce * Math.cos(sunAzim), Math.sin(el), ce * Math.sin(sunAzim)];
     }
 
+    function resetAccum() {
+      accumCount = 0;
+      ensureLoop();
+    }
+
     sunSlider.addEventListener('input', () => {
       sunElevDeg = parseFloat(sunSlider.value);
       sunLabel.textContent = `Sun: ${sunElevDeg}°`;
-      ensureLoop();
+      resetAccum();
     });
 
     // State drone (tanpa gravitasi)
-    const camPos = [2.4, 1.8, 3.2];
-    let yaw = -2.22;
-    let pitch = -0.26;
+    const camPos = [2.1, 1.45, 2.7];
+    let yaw = -2.23;
+    let pitch = -0.30;
     let frameCount = 0;
 
     const joyInput = { x: 0, y: 0 };
@@ -645,40 +712,76 @@
     let fpsFrames = 0;
     let fpsLast = performance.now();
 
-    function updateFps(now) {
+    function updateHud(now) {
       fpsFrames++;
       const elapsed = now - fpsLast;
-      if (elapsed >= 400) {
+      const spp = hasHalfFloatFBO ? (accumCount * 10) : 10;
+      if (elapsed >= 350) {
         const fps = Math.round((fpsFrames * 1000) / elapsed);
-        fpsEl.textContent = `FPS: ${fps} | 10 spp`;
+        fpsEl.textContent = `FPS: ${fps} | ${spp} spp`;
         fpsFrames = 0;
         fpsLast = now;
+      } else if (accumCount <= 2 || accumCount === maxAccumFrames) {
+        const cur = fpsEl.textContent.split('|')[0].trim();
+        fpsEl.textContent = `${cur} | ${spp} spp`;
       }
     }
 
     function render() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.floor(canvas.clientWidth * dpr);
-      const h = Math.floor(canvas.clientHeight * dpr);
+      const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+      const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
       }
 
+      ensureTargets(w, h);
+
       const b = getCameraBasis();
       const s = getSunDir();
       frameCount = (frameCount + 1) >>> 0;
 
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.uniform2f(uResolution, canvas.width, canvas.height);
-      gl.uniform3f(uCamPos, camPos[0], camPos[1], camPos[2]);
-      gl.uniform3f(uCamForward, b.forward[0], b.forward[1], b.forward[2]);
-      gl.uniform3f(uCamRight, b.right[0], b.right[1], b.right[2]);
-      gl.uniform3f(uCamUp, b.up[0], b.up[1], b.up[2]);
-      gl.uniform3f(uSunDir, s[0], s[1], s[2]);
-      gl.uniform1ui(uFrame, frameCount);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      updateFps(performance.now());
+      gl.useProgram(ptProg);
+      gl.uniform2f(ptLoc.res, w, h);
+      gl.uniform3f(ptLoc.camPos, camPos[0], camPos[1], camPos[2]);
+      gl.uniform3f(ptLoc.camFwd, b.forward[0], b.forward[1], b.forward[2]);
+      gl.uniform3f(ptLoc.camRight, b.right[0], b.right[1], b.right[2]);
+      gl.uniform3f(ptLoc.camUp, b.up[0], b.up[1], b.up[2]);
+      gl.uniform3f(ptLoc.sunDir, s[0], s[1], s[2]);
+      gl.uniform1ui(ptLoc.frame, frameCount);
+
+      if (hasHalfFloatFBO && pingPong.length === 2) {
+        const writeIdx = 1 - readIdx;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pingPong[writeIdx].fbo);
+        gl.viewport(0, 0, w, h);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, pingPong[readIdx].tex);
+        gl.uniform1i(ptLoc.prevTex, 0);
+        gl.uniform1i(ptLoc.accumCount, accumCount);
+        gl.uniform1i(ptLoc.useAccum, 1);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        readIdx = writeIdx;
+        accumCount++;
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, w, h);
+        gl.useProgram(dispProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, pingPong[readIdx].tex);
+        gl.uniform1i(dispLoc.tex, 0);
+        gl.uniform2f(dispLoc.res, w, h);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      } else {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, w, h);
+        gl.uniform1i(ptLoc.useAccum, 0);
+        gl.uniform1i(ptLoc.accumCount, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+
+      updateHud(performance.now());
     }
 
     let rafId = 0;
@@ -702,11 +805,13 @@
         camPos[0] += b.forward[0] * fwd + b.right[0] * strafe;
         camPos[1] += b.forward[1] * fwd + b.right[1] * strafe + vert;
         camPos[2] += b.forward[2] * fwd + b.right[2] * strafe;
+        accumCount = 0;
+      }
 
-        render();
+      render();
+
+      if (isMoving() || (hasHalfFloatFBO && accumCount < maxAccumFrames)) {
         rafId = requestAnimationFrame(tick);
-      } else {
-        render();
       }
     }
 
@@ -737,7 +842,7 @@
       joyKnob.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
       joyInput.x = dx / maxRadius;
       joyInput.y = -dy / maxRadius;
-      ensureLoop();
+      resetAccum();
     }
 
     function resetJoystick() {
@@ -793,7 +898,7 @@
       lastLookY = e.clientY;
       yaw += dx * lookSens;
       pitch = Math.max(-1.48, Math.min(1.48, pitch - dy * lookSens));
-      ensureLoop();
+      resetAccum();
     });
     function resetLook(e) {
       if (e.pointerId === lookPointerId) lookPointerId = null;
@@ -813,7 +918,7 @@
         el.setPointerCapture(e.pointerId);
         el.classList.add('active');
         altInput = dir;
-        ensureLoop();
+        resetAccum();
       };
       const up = (e) => {
         if (e.pointerId !== pid) return;
@@ -830,8 +935,8 @@
     bindAltButton(document.getElementById('btn-up'), 1);
     bindAltButton(document.getElementById('btn-down'), -1);
 
-    window.addEventListener('resize', () => ensureLoop());
-    render();
+    window.addEventListener('resize', () => resetAccum());
+    ensureLoop();
   </script>
 </body>
 </html>
