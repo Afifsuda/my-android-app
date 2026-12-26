@@ -92,10 +92,25 @@
       background: rgba(255, 255, 255, 0.26);
       border-color: rgba(255, 255, 255, 0.55);
     }
+
+    #fps {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: rgba(255, 255, 255, 0.9);
+      font: 600 12px/1 monospace;
+      pointer-events: none;
+      z-index: 30;
+    }
   </style>
 </head>
 <body>
   <canvas id="gl"></canvas>
+  <div id="fps">FPS: -- | 10 spp</div>
   <div id="look-zone"></div>
   <div id="joy-base"><div id="joy-knob"></div></div>
   <div id="alt-controls">
@@ -291,7 +306,7 @@
       uvec2 px = uvec2(gl_FragCoord.xy);
       uvec4 rng = uvec4(px.x, px.y, uFrame, 1u);
 
-      const int SAMPLES = 4;
+      const int SAMPLES = 10;
       vec3 acc = vec3(0.0);
 
       for (int s = 0; s < SAMPLES; s++) {
@@ -371,6 +386,21 @@
       };
     }
 
+    const fpsEl = document.getElementById('fps');
+    let fpsFrames = 0;
+    let fpsLast = performance.now();
+
+    function updateFps(now) {
+      fpsFrames++;
+      const elapsed = now - fpsLast;
+      if (elapsed >= 400) {
+        const fps = Math.round((fpsFrames * 1000) / elapsed);
+        fpsEl.textContent = `FPS: ${fps} | 10 spp`;
+        fpsFrames = 0;
+        fpsLast = now;
+      }
+    }
+
     function render() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = Math.floor(canvas.clientWidth * dpr);
@@ -391,6 +421,7 @@
       gl.uniform3f(uCamUp, b.up[0], b.up[1], b.up[2]);
       gl.uniform1ui(uFrame, frameCount);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      updateFps(performance.now());
     }
 
     let rafId = 0;
