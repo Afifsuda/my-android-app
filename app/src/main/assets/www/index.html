@@ -246,7 +246,7 @@
     <img id="cap-preview" alt="Hasil render 4K" />
     <div id="cap-actions">
       <button id="cap-share" class="cap-btn primary hidden" type="button">Bagikan File PNG</button>
-      <button id="cap-download" class="cap-btn hidden" type="button">Download PNG</button>
+      <button id="cap-download" class="cap-btn hidden" type="button">Download TXT Base64</button>
       <button id="cap-close" class="cap-btn" type="button">Tutup</button>
     </div>
   </div>
@@ -1032,17 +1032,17 @@
         });
         const base64 = String(dataUrl).split(',')[1];
         if (!base64) throw new Error('Data Base64 PNG kosong');
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        const pngFile = new File([bytes], 'shader-render.png', { type: 'image/png' });
+        // Bagikan teks Base64 sebagai file TXT, bukan file gambar.
+        const txtFile = new File([base64], 'shader-render-base64.txt', {
+          type: 'text/plain;charset=utf-8'
+        });
 
-        if (!navigator.share || !navigator.canShare || !navigator.canShare({ files: [pngFile] })) {
-          capStatus.textContent = 'Browser tidak mendukung berbagi file. Gunakan tombol Download PNG.';
+        if (!navigator.share || !navigator.canShare || !navigator.canShare({ files: [txtFile] })) {
+          capStatus.textContent = 'Browser tidak mendukung berbagi file TXT. Gunakan tombol Download TXT.';
           return;
         }
-        await navigator.share({ files: [pngFile], title: 'Shader Render PNG' });
-        capStatus.textContent = 'File PNG dibagikan.';
+        await navigator.share({ files: [txtFile], title: 'Shader Render Base64' });
+        capStatus.textContent = 'File TXT Base64 dibagikan.';
       } catch (err) {
         if (err?.name === 'AbortError') capStatus.textContent = 'Berbagi dibatalkan.';
         else capStatus.textContent = `Gagal membagikan PNG: ${err?.message || err}`;
@@ -1051,18 +1051,31 @@
       }
     });
 
-    capDownloadBtn.addEventListener('click', () => {
+    capDownloadBtn.addEventListener('click', async () => {
       if (!lastCapturedFile) return;
-      const url = URL.createObjectURL(lastCapturedFile);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = lastCapturedFile.name || 'shader-render.png';
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      capStatus.textContent = 'Download PNG dimulai.';
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error || new Error('Gagal membaca PNG'));
+          reader.readAsDataURL(lastCapturedFile);
+        });
+        const base64 = String(dataUrl).split(',')[1];
+        if (!base64) throw new Error('Data Base64 kosong');
+        const txtBlob = new Blob([base64], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(txtBlob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'shader-render-base64.txt';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        capStatus.textContent = 'Download TXT Base64 dimulai.';
+      } catch (err) {
+        capStatus.textContent = `Gagal membuat TXT: ${err?.message || err}`;
+      }
     });
 
     captureBtn.addEventListener('click', runCapture4K);
