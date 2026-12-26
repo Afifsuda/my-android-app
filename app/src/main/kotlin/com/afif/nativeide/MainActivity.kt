@@ -118,10 +118,17 @@ class MainActivity : Activity(), LifecycleOwner {
     private val REQ_PICK_FOLDER = 1042
     private val KEY_PROJECTS = "ide_projects_v1"
     private val KEY_MCP_CONFIG = "ide_mcp_config_v1"
+    private val KEY_MCP_DEVICE_ID = "ide_mcp_device_id_v1"
     @Volatile private var mcpPollingActive = false
     @Volatile private var mcpStatusText = "Nonaktif"
+    @Volatile private var mcpOnlineText = "-"
+    @Volatile private var mcpLastSyncSeq = 0L
     private lateinit var mcpUrlInput: EditText
     private lateinit var mcpTokenInput: EditText
+    private lateinit var mcpDeviceNameInput: EditText
+    private lateinit var mcpProjectIdInput: EditText
+    private lateinit var mcpDeviceIdLabel: TextView
+    private lateinit var mcpOnlineLabel: TextView
     private lateinit var mcpToggleBtn: TextView
     private lateinit var mcpStatusLabel: TextView
     private var mcpPollThread: Thread? = null
@@ -167,8 +174,6 @@ class MainActivity : Activity(), LifecycleOwner {
     private lateinit var webPreviewReloadBtn: FrameLayout
     private var pendingWebPermRequest: android.webkit.PermissionRequest? = null
     private var logToWebConsole: ((String, String, String) -> Unit)? = null
-    private var clearWebConsole: (() -> Unit)? = null
-    private var activePreviewLanIp: String = ""
     private lateinit var webPreviewDragBtn: FrameLayout
     private val webPreviewAutoHideRunnable = Runnable {
         if (::webPreviewBackBtn.isInitialized && webPreviewBackBtn.visibility == View.VISIBLE) {
@@ -2873,7 +2878,32 @@ class MainActivity : Activity(), LifecycleOwner {
         }
         mcpTokRow.addView(mcpTokenInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         mcpTokRow.addView(toggleMcpTokBtn)
-        card.addView(mcpTokRow, lpMatchWrap(0, 0, 0, 8))
+        card.addView(mcpTokRow, lpMatchWrap(0, 0, 0, 6))
+
+        mcpDeviceNameInput = makeInput("Nama HP (misal: HP Utama / HP Kamera)")
+        card.addView(mcpDeviceNameInput, lpMatchWrap(0, 0, 0, 6))
+
+        mcpProjectIdInput = makeInput("ID Project Sync (misal: rumah-cam)", mono = true)
+        card.addView(mcpProjectIdInput, lpMatchWrap(0, 0, 0, 4))
+
+        mcpDeviceIdLabel = TextView(this).apply {
+            text = "ID Perangkat: -"
+            textSize = 10f
+            typeface = monoFont
+            setTextColor(textMuted())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        card.addView(mcpDeviceIdLabel, lpMatchWrap(0, 0, 0, 4))
+
+        mcpOnlineLabel = TextView(this).apply {
+            text = "Online: -"
+            textSize = 10f
+            setTextColor(textMuted())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        card.addView(mcpOnlineLabel, lpMatchWrap(0, 0, 0, 8))
 
         val mcpCtrlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2896,7 +2926,9 @@ class MainActivity : Activity(), LifecycleOwner {
             setOnClickListener {
                 val u = mcpUrlInput.text.toString().trim().trimEnd('/')
                 val t = mcpTokenInput.text.toString().trim()
-                saveMcpConfig(u, t)
+                val dName = mcpDeviceNameInput.text.toString().trim()
+                val pId = mcpProjectIdInput.text.toString().trim()
+                saveMcpConfig(u, t, dName, pId)
                 if (mcpPollingActive) {
                     stopMcpPolling()
                     Toast.makeText(this@MainActivity, "MCP dimatikan", Toast.LENGTH_SHORT).show()
@@ -2954,27 +2986,58 @@ class MainActivity : Activity(), LifecycleOwner {
         ))
     }
 
-    private data class McpConfig(val url: String, val token: String)
+    private data class McpConfig(
+        val url: String,
+        val token: String,
+        val deviceId: String,
+        val deviceName: String,
+        val projectId: String
+    )
+
+    private fun getOrCreateMcpDeviceId(): String {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_MCP_DEVICE_ID, "")?.trim() ?: ""
+        if (existing.isNotEmpty()) return existing
+        val gen = "hp-" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        prefs.edit().putString(KEY_MCP_DEVICE_ID, gen).apply()
+        return gen
+    }
+
+    private fun normalizeSyncProjectId(raw: String): String {
+        val cleaned = raw.trim().lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-')
+        return if (cleaned.isNotEmpty()) cleaned else "default-project"
+    }
 
     private fun loadMcpConfig(): McpConfig {
+        val deviceId = getOrCreateMcpDeviceId()
+        val defaultName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "HP Android"
+        val defaultProj = normalizeSyncProjectId(activeProjectName.ifBlank { activeTemplateId })
         val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_MCP_CONFIG, "{}") ?: "{}"
         return try {
             val o = JSONObject(raw)
             McpConfig(
                 url = o.optString("url", "").trim().trimEnd('/'),
-                token = SecureTokenStore.decrypt(o.optString("token", "")).trim()
+                token = SecureTokenStore.decrypt(o.optString("token", "")).trim(),
+                deviceId = deviceId,
+                deviceName = o.optString("deviceName", "").trim().ifEmpty { defaultName },
+                projectId = o.optString("projectId", "").trim().ifEmpty { defaultProj }
             )
         } catch (_: Exception) {
-            McpConfig("", "")
+            McpConfig("", "", deviceId, defaultName, defaultProj)
         }
     }
 
-    private fun saveMcpConfig(url: String, token: String) {
+    private fun saveMcpConfig(url: String, token: String, deviceName: String = "", projectId: String = "") {
+        val current = loadMcpConfig()
         val cleanUrl = url.trim().trimEnd('/')
         val cleanToken = token.trim()
+        val cleanName = deviceName.trim().ifEmpty { current.deviceName }
+        val cleanProj = normalizeSyncProjectId(projectId.ifBlank { current.projectId })
         val o = JSONObject().apply {
             put("url", cleanUrl)
             put("token", SecureTokenStore.encrypt(cleanToken))
+            put("deviceName", cleanName)
+            put("projectId", cleanProj)
         }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_MCP_CONFIG, o.toString()).apply()
@@ -2983,6 +3046,9 @@ class MainActivity : Activity(), LifecycleOwner {
     private fun refreshMcpUi() {
         if (!::mcpToggleBtn.isInitialized || !::mcpStatusLabel.isInitialized) return
         mcpStatusLabel.text = "Status: $mcpStatusText"
+        if (::mcpOnlineLabel.isInitialized) {
+            mcpOnlineLabel.text = "Online: $mcpOnlineText"
+        }
         if (mcpPollingActive) {
             mcpToggleBtn.text = "MCP: ON"
             mcpToggleBtn.setTextColor(Color.WHITE)
@@ -3069,6 +3135,10 @@ class MainActivity : Activity(), LifecycleOwner {
                         .put("branch", activeBranch)
                         .put("activePath", activePath)
                         .put("fileCount", files.size)
+                        .put("deviceId", loadMcpConfig().deviceId)
+                        .put("deviceName", loadMcpConfig().deviceName)
+                        .put("projectId", loadMcpConfig().projectId)
+                        .put("onlineDevices", mcpOnlineText)
                     true to info.toString(2)
                 }
                 "list_files" -> {
@@ -3268,9 +3338,13 @@ class MainActivity : Activity(), LifecycleOwner {
         val t = Thread {
             val baseUrl = cfg.url.trimEnd('/')
             val encToken = URLEncoder.encode(cfg.token, "UTF-8")
+            val encDevId = URLEncoder.encode(cfg.deviceId, "UTF-8")
+            val encDevName = URLEncoder.encode(cfg.deviceName, "UTF-8")
+            val encProjId = URLEncoder.encode(cfg.projectId, "UTF-8")
             while (mcpPollingActive) {
                 try {
-                    val (code, resp) = mcpHttpRequest("$baseUrl/device/poll?token=$encToken", "GET", cfg.token)
+                    val pollUrl = "$baseUrl/device/poll?token=$encToken&deviceId=$encDevId&deviceName=$encDevName&projectId=$encProjId&sinceSeq=$mcpLastSyncSeq"
+                    val (code, resp) = mcpHttpRequest(pollUrl, "GET", cfg.token)
                     if (!mcpPollingActive) break
                     if (code == 401) {
                         setMcpStatus("Token salah (401)")
@@ -3279,8 +3353,38 @@ class MainActivity : Activity(), LifecycleOwner {
                         break
                     }
                     if (code in 200..299) {
-                        setMcpStatus("Online · Polling aktif")
                         val obj = JSONObject(resp)
+                        val devicesArr = obj.optJSONArray("onlineDevices")
+                        if (devicesArr != null && devicesArr.length() > 0) {
+                            val names = mutableListOf<String>()
+                            for (i in 0 until devicesArr.length()) {
+                                val d = devicesArr.optJSONObject(i) ?: continue
+                                val dn = d.optString("name", d.optString("id", "HP"))
+                                names.add(dn)
+                            }
+                            mcpOnlineText = "${names.size} HP (" + names.joinToString(", ") + ")"
+                        } else {
+                            mcpOnlineText = cfg.deviceName
+                        }
+                        val syncArr = obj.optJSONArray("syncEvents")
+                        if (syncArr != null && syncArr.length() > 0) {
+                            var maxSeq = mcpLastSyncSeq
+                            for (i in 0 until syncArr.length()) {
+                                val ev = syncArr.optJSONObject(i) ?: continue
+                                val seq = ev.optLong("seq", 0L)
+                                if (seq > maxSeq) maxSeq = seq
+                                val fromDev = ev.optString("sourceDeviceId", "")
+                                if (fromDev == cfg.deviceId) continue
+                                val evOp = ev.optString("op", "")
+                                val evArgs = ev.optJSONObject("args") ?: JSONObject()
+                                if (evOp.isNotEmpty()) {
+                                    setMcpStatus("Sync: $evOp")
+                                    executeMcpTool(evOp, evArgs)
+                                }
+                            }
+                            mcpLastSyncSeq = maxSeq
+                        }
+                        setMcpStatus("Online · ${cfg.deviceName}")
                         val call = obj.optJSONObject("call")
                         if (call != null) {
                             val callId = call.optString("id", "")
@@ -3294,9 +3398,14 @@ class MainActivity : Activity(), LifecycleOwner {
                                     .put("ok", ok)
                                     .put("isError", !ok)
                                     .put("text", text)
+                                    .put("deviceId", cfg.deviceId)
+                                    .put("deviceName", cfg.deviceName)
+                                    .put("projectId", cfg.projectId)
+                                    .put("tool", toolName)
+                                    .put("args", toolArgs)
                                     .toString()
-                                mcpHttpRequest("$baseUrl/device/result?token=$encToken", "POST", cfg.token, payload)
-                                setMcpStatus("Online · Polling aktif")
+                                mcpHttpRequest("$baseUrl/device/result?token=$encToken&deviceId=$encDevId&projectId=$encProjId", "POST", cfg.token, payload)
+                                setMcpStatus("Online · ${cfg.deviceName}")
                             }
                         }
                     } else {
@@ -3321,6 +3430,7 @@ class MainActivity : Activity(), LifecycleOwner {
 
     private fun stopMcpPolling() {
         mcpPollingActive = false
+        mcpOnlineText = "-"
         try { mcpPollThread?.interrupt() } catch (_: Exception) {}
         mcpPollThread = null
         if (mcpStatusText != "Token salah (401)") {
@@ -3338,6 +3448,9 @@ class MainActivity : Activity(), LifecycleOwner {
             val mcp = loadMcpConfig()
             mcpUrlInput.setText(mcp.url)
             mcpTokenInput.setText(mcp.token)
+            if (::mcpDeviceNameInput.isInitialized) mcpDeviceNameInput.setText(mcp.deviceName)
+            if (::mcpProjectIdInput.isInitialized) mcpProjectIdInput.setText(mcp.projectId)
+            if (::mcpDeviceIdLabel.isInitialized) mcpDeviceIdLabel.text = "ID Perangkat: ${mcp.deviceId}"
             refreshMcpUi()
         }
         ghModalOverlay.visibility = View.VISIBLE
@@ -4286,8 +4399,6 @@ class MainActivity : Activity(), LifecycleOwner {
         if (::webPreviewModal.isInitialized) {
             webPreviewModal.visibility = View.GONE
         }
-        clearWebConsole?.invoke()
-        activePreviewLanIp = ""
         try { NativeCore.nativeStopServer() } catch (_: Throwable) {}
     }
 
@@ -4307,11 +4418,6 @@ class MainActivity : Activity(), LifecycleOwner {
             settings.allowFileAccess = true
             settings.mediaPlaybackRequiresUserGesture = false
             webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                    super.onPageStarted(view, url, favicon)
-                    clearWebConsole?.invoke()
-                }
-
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     val hook = """
@@ -4400,11 +4506,6 @@ class MainActivity : Activity(), LifecycleOwner {
                         })();
                     """.trimIndent()
                     view?.evaluateJavascript(hook, null)
-                    if (url != null && url.startsWith("http://127.0.0.1:8080") && activePreviewLanIp.isNotEmpty()) {
-                        logToWebConsole?.invoke("LOG", "Server HTTP lokal aktif (Rust):", "")
-                        logToWebConsole?.invoke("LOG", "Local: http://127.0.0.1:8080/", "")
-                        logToWebConsole?.invoke("LOG", "LAN  : http://$activePreviewLanIp:8080/", "")
-                    }
                 }
             }
             addJavascriptInterface(PreviewAndroidBridge(this@MainActivity) { webPreviewView }, "AndroidBridge")
@@ -4440,7 +4541,6 @@ class MainActivity : Activity(), LifecycleOwner {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                clearWebConsole?.invoke()
                 if (::webPreviewView.isInitialized) webPreviewView.reload()
             }
         }
@@ -4627,18 +4727,6 @@ class MainActivity : Activity(), LifecycleOwner {
             filterViews[key] = pill
             consoleToolbar.addView(pill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
         }
-        val consoleToolbarSpacer = View(this)
-        consoleToolbar.addView(consoleToolbarSpacer, LinearLayout.LayoutParams(0, 1, 1f))
-        val consoleCopyErrBtn = TextView(this).apply {
-            text = "Salin ⚠️"
-            setTextColor(Color.parseColor("#5F6368"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            background = roundedBox(Color.parseColor("#E8EAED"), Color.TRANSPARENT, 6, 0)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            isSingleLine = true
-        }
-        consoleToolbar.addView(consoleCopyErrBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         consoleContainer.addView(consoleToolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)))
         consoleContainer.addView(View(this).apply { setBackgroundColor(Color.parseColor("#DCDCDC")) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
 
@@ -4740,31 +4828,7 @@ class MainActivity : Activity(), LifecycleOwner {
             }
         }
 
-        fun refreshCopyErrBtn() {
-            val errCount = consoleEntries.count { it.level == "ERR" }
-            val wrnCount = consoleEntries.count { it.level == "WRN" }
-            val total = errCount + wrnCount
-            when {
-                errCount > 0 -> {
-                    consoleCopyErrBtn.text = "Salin Err ($total)"
-                    consoleCopyErrBtn.setTextColor(Color.parseColor("#C5221F"))
-                    consoleCopyErrBtn.background = roundedBox(Color.parseColor("#FFF0F0"), Color.parseColor("#F5C2C0"), 6, 1)
-                }
-                wrnCount > 0 -> {
-                    consoleCopyErrBtn.text = "Salin ⚠️ ($total)"
-                    consoleCopyErrBtn.setTextColor(Color.parseColor("#9A6700"))
-                    consoleCopyErrBtn.background = roundedBox(Color.parseColor("#FFFBEB"), Color.parseColor("#F3D999"), 6, 1)
-                }
-                else -> {
-                    consoleCopyErrBtn.text = "Salin ⚠️"
-                    consoleCopyErrBtn.setTextColor(Color.parseColor("#5F6368"))
-                    consoleCopyErrBtn.background = roundedBox(Color.parseColor("#E8EAED"), Color.TRANSPARENT, 6, 0)
-                }
-            }
-        }
-
         fun renderConsoleRows() {
-            refreshCopyErrBtn()
             consoleList.removeAllViews()
             val shown = consoleEntries.filter {
                 activeLogFilter == "ALL" ||
@@ -4870,36 +4934,11 @@ class MainActivity : Activity(), LifecycleOwner {
             netRecDot.background = roundedBox(if (netRecording) Color.parseColor("#EA4335") else Color.parseColor("#9AA0A6"), Color.TRANSPARENT, 999, 0)
         }
 
-        consoleCopyErrBtn.setOnClickListener {
-            val issues = consoleEntries.filter { it.level == "ERR" || it.level == "WRN" }
-            if (issues.isEmpty()) {
-                Toast.makeText(this@MainActivity, "Tidak ada error atau peringatan", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val payload = issues.joinToString("\n") { e ->
-                val loc = if (e.lineInfo.isNotEmpty()) " (${e.lineInfo})" else ""
-                "[${e.level}]$loc ${e.text}"
-            }
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Console Errors", payload))
-            Toast.makeText(this@MainActivity, "${issues.size} error/peringatan disalin", Toast.LENGTH_SHORT).show()
-        }
-
-        fun clearConsoleForNewLoad() {
-            uiHandler.post {
-                consoleEntries.clear()
-                netEntries.clear()
-                renderConsoleRows()
-                renderNetworkRows()
-            }
-        }
-        clearWebConsole = { clearConsoleForNewLoad() }
-
         fun appendConsoleLine(level: String, msg: String, loc: String = "") {
             uiHandler.post {
                 if (consoleEntries.size > 300) consoleEntries.removeAt(0)
                 consoleEntries.add(ConsoleEntry(level, msg, loc))
-                if (activeDevTab == "console") renderConsoleRows() else refreshCopyErrBtn()
+                if (activeDevTab == "console") renderConsoleRows()
             }
         }
         logToWebConsole = { lvl, msg, loc -> appendConsoleLine(lvl, msg, loc) }
@@ -5010,9 +5049,10 @@ class MainActivity : Activity(), LifecycleOwner {
                         .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
                         ?.hostAddress ?: "127.0.0.1"
                 } catch (_: Exception) { "127.0.0.1" }
-                activePreviewLanIp = lanIp
-                clearWebConsole?.invoke()
                 webPreviewView.loadUrl("http://127.0.0.1:8080/")
+                logToWebConsole?.invoke("LOG", "Server HTTP lokal aktif (Rust):", "")
+                logToWebConsole?.invoke("LOG", "Local: http://127.0.0.1:8080/", "")
+                logToWebConsole?.invoke("LOG", "LAN  : http://$lanIp:8080/", "")
                 return
             }
         }
@@ -5042,8 +5082,6 @@ class MainActivity : Activity(), LifecycleOwner {
                 "$html<script>$jsSb</script>"
             }
         }
-        activePreviewLanIp = ""
-        clearWebConsole?.invoke()
         webPreviewView.loadDataWithBaseURL("https://preview.local/", html, "text/html", "UTF-8", null)
     }
 
