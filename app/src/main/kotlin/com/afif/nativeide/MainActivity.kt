@@ -500,8 +500,8 @@ class MainActivity : Activity(), LifecycleOwner {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBox(bgCard(), borderColor(), 16, 1)
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            elevation = dp(6).toFloat()
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            elevation = dp(8).toFloat()
             clipChildren = false
             clipToPadding = false
         }
@@ -513,6 +513,8 @@ class MainActivity : Activity(), LifecycleOwner {
             setTextColor(textSub())
             gravity = Gravity.CENTER
             background = roundedBox(bgCard(), borderColor(), 999, 1)
+            elevation = dp(3).toFloat()
+            attachFloatPressFeedback(this, 3f)
             setOnClickListener { toggleTheme() }
         }
 
@@ -560,6 +562,8 @@ class MainActivity : Activity(), LifecycleOwner {
     private fun buildStepHome() {
         stepHomeView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
 
         val headerTitle = TextView(this).apply {
@@ -591,8 +595,8 @@ class MainActivity : Activity(), LifecycleOwner {
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBox(accentBlueSoft(), accentBlueBorder(), 12, 1)
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            elevation = dp(4).toFloat()
-            attachFloatPressFeedback(this, 4f)
+            elevation = dp(3).toFloat()
+            attachFloatPressFeedback(this, 3f)
             setOnClickListener { showStartMenuStep("templates") }
         }
         val plusIcon = FrameLayout(this).apply {
@@ -625,8 +629,8 @@ class MainActivity : Activity(), LifecycleOwner {
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBox(bgSubtle(), borderColor(), 12, 1)
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            elevation = dp(4).toFloat()
-            attachFloatPressFeedback(this, 4f)
+            elevation = dp(3).toFloat()
+            attachFloatPressFeedback(this, 3f)
             setOnClickListener { showStartMenuStep("open") }
         }
         val folderIcon = FrameLayout(this).apply {
@@ -692,16 +696,23 @@ class MainActivity : Activity(), LifecycleOwner {
         stepOpenView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            clipChildren = false
+            clipToPadding = false
         }
 
         stepOpenView.addView(buildStepHeader("Projek Terbaru", "Belum lama ini disimpan") {
             showStartMenuStep("home")
         })
 
-        val listScroll = MaxHeightScrollView(this, dp(224))
+        val listScroll = MaxHeightScrollView(this, dp(240)).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
         openProjectList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, 0)
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(2), dp(8), dp(2), dp(8))
         }
         listScroll.addView(openProjectList)
         stepOpenView.addView(listScroll, LinearLayout.LayoutParams(
@@ -833,6 +844,8 @@ class MainActivity : Activity(), LifecycleOwner {
         stepConfigView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            clipChildren = false
+            clipToPadding = false
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -860,9 +873,17 @@ class MainActivity : Activity(), LifecycleOwner {
         cfgPkgInput = buildLabeledInput(stepConfigView, "Nama Paket", "com.example.myapp", mono = true)
 
         // Row: Lokasi Project + Pilih | Branch GitHub
-        val locBranchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val locBranchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+        }
 
-        val locWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val locWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
         locWrap.addView(TextView(this).apply {
             text = "Lokasi Project"
             textSize = 11f
@@ -872,6 +893,8 @@ class MainActivity : Activity(), LifecycleOwner {
         val locInputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         cfgLocInput = EditText(this).apply {
             hint = "projects/umum"
@@ -879,7 +902,8 @@ class MainActivity : Activity(), LifecycleOwner {
             typeface = monoFont
             setTextColor(textPrimary())
             setHintTextColor(textMuted())
-            background = roundedBox(bgSubtle(), borderColor(), 8, 1)
+            background = roundedBox(bgCard(), borderColor(), 10, 1)
+            elevation = dp(2).toFloat()
             setPadding(dp(8), dp(7), dp(8), dp(7))
             isSingleLine = true
         }
@@ -888,7 +912,9 @@ class MainActivity : Activity(), LifecycleOwner {
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             setTextColor(textPrimary())
-            background = roundedBox(bgSoftHover(), borderColor(), 8, 1)
+            background = roundedBox(bgCard(), borderColor(), 10, 1)
+            elevation = dp(3).toFloat()
+            attachFloatPressFeedback(this, 3f)
             setPadding(dp(10), dp(7), dp(10), dp(7))
             setOnClickListener {
                 try {
@@ -903,7 +929,11 @@ class MainActivity : Activity(), LifecycleOwner {
         locInputRow.addView(pickLocBtn)
         locWrap.addView(locInputRow)
 
-        val branchWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val branchWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
         branchWrap.addView(TextView(this).apply {
             text = "Branch GitHub"
             textSize = 11f
@@ -916,7 +946,8 @@ class MainActivity : Activity(), LifecycleOwner {
             typeface = monoFont
             setTextColor(textPrimary())
             setHintTextColor(textMuted())
-            background = roundedBox(bgSubtle(), borderColor(), 8, 1)
+            background = roundedBox(bgCard(), borderColor(), 10, 1)
+            elevation = dp(2).toFloat()
             setPadding(dp(10), dp(7), dp(10), dp(7))
             isSingleLine = true
         }
@@ -939,6 +970,8 @@ class MainActivity : Activity(), LifecycleOwner {
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
+            clipChildren = false
+            clipToPadding = false
         }
         val createBtn = TextView(this).apply {
             text = "Buat Project"
@@ -946,6 +979,8 @@ class MainActivity : Activity(), LifecycleOwner {
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             background = roundedBox(accentBlue(), accentBlue(), 999, 0)
+            elevation = dp(5).toFloat()
+            attachFloatPressFeedback(this, 5f)
             setPadding(dp(16), dp(9), dp(16), dp(9))
             setOnClickListener { applyNewProjectConfig() }
         }
@@ -966,7 +1001,8 @@ class MainActivity : Activity(), LifecycleOwner {
             if (mono) typeface = monoFont
             setTextColor(textPrimary())
             setHintTextColor(textMuted())
-            background = roundedBox(bgSubtle(), borderColor(), 8, 1)
+            background = roundedBox(bgCard(), borderColor(), 10, 1)
+            elevation = dp(2).toFloat()
             setPadding(dp(10), dp(7), dp(10), dp(7))
             isSingleLine = true
         }
@@ -1241,12 +1277,17 @@ class MainActivity : Activity(), LifecycleOwner {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = roundedBox(bgSubtle(), borderColor(), 12, 1)
+                background = roundedBox(bgCard(), borderColor(), 12, 1)
+                elevation = dp(3).toFloat()
+                clipChildren = false
+                clipToPadding = false
                 setPadding(dp(10), dp(8), dp(10), dp(8))
             }
 
             val icon = buildTemplateIconView(obj.optString("type", "kotlin"), 28)
 
+            attachFloatPressFeedback(row, 3f)
+            row.setOnClickListener { enterEditorForProject(obj) }
             val info = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), 0, dp(6), 0)
