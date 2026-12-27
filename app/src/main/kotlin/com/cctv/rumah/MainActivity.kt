@@ -85,6 +85,9 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            // Izinkan shadow child menggambar di luar bounds parent.
+            clipChildren = false
+            clipToPadding = false
             setBackgroundColor(Color.parseColor("#dbeafe"))
         }
 
@@ -154,8 +157,11 @@ class MainActivity : Activity() {
         capsuleLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            // Ruang ekstra agar bayangan tombol tidak terpotong oleh batas kapsul.
-            setPadding(10.dp, 10.dp, 10.dp, 10.dp)
+            // Ruang ekstra agar tombol dan shadow punya area gambar yang cukup.
+            setPadding(14.dp, 14.dp, 14.dp, 14.dp)
+            // Jangan clip shadow tombol pada batas kapsul.
+            clipChildren = false
+            clipToPadding = false
             background = roundedBg("#ffffff", 999f)
             // Satu bayangan lembut untuk seluruh kapsul, bukan per tombol.
             elevation = 7.dp.toFloat()
