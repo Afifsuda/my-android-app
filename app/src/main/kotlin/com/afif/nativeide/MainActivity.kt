@@ -1274,7 +1274,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 rawLocation.isNotEmpty() -> rawLocation
                 rawTreeUri.isNotEmpty() -> Uri.decode(rawTreeUri).substringAfterLast(':').ifBlank { rawTreeUri }
                 else -> "-"
-            }
+            }.replace("/storage/emulated/0", "/0").replace("primary:", "/0/")
             val updatedAt = obj.optLong("updatedAt", 0L)
             val accentHex = obj.optString("accentHex", "#2563EB")
             val projId = obj.optString("id", "")
