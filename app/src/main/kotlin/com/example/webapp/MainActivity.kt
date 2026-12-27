@@ -89,12 +89,12 @@ class MainActivity : Activity() {
         previousExceptionHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             val report = buildString {
-                append("RUMAH CCTV CRASH REPORT\\n")
-                append("Thread: ").append(thread.name).append("\\n")
-                append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\\n\\n")
+                append("RUMAH CCTV CRASH REPORT\n")
+                append("Thread: ").append(thread.name).append("\n")
+                append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n\n")
                 append(android.util.Log.getStackTraceString(error))
                 synchronized(diagnosticLog) {
-                    if (diagnosticLog.isNotEmpty()) append("\\n\\n--- APP LOG ---\\n").append(diagnosticLog)
+                    if (diagnosticLog.isNotEmpty()) append("\n\n--- APP LOG ---\n").append(diagnosticLog)
                 }
             }
             copyDiagnostic(report)
@@ -170,12 +170,13 @@ class MainActivity : Activity() {
         }
         updateBattery()
         } catch (error: Throwable) {
+        } catch (error: Throwable) {
             val report = buildString {
-                append("RUMAH CCTV STARTUP ERROR\\n")
-                append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\\n\\n")
+                append("RUMAH CCTV STARTUP ERROR\n")
+                append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n\n")
                 append(android.util.Log.getStackTraceString(error))
                 synchronized(diagnosticLog) {
-                    if (diagnosticLog.isNotEmpty()) append("\\n\\n--- APP LOG ---\\n").append(diagnosticLog)
+                    if (diagnosticLog.isNotEmpty()) append("\n\n--- APP LOG ---\n").append(diagnosticLog)
                 }
             }
             copyDiagnostic(report)
@@ -183,7 +184,7 @@ class MainActivity : Activity() {
                 if (::root.isInitialized) showErrorConsole(report)
                 else {
                     val fallback = TextView(this).apply {
-                        text = "Aplikasi mengalami error saat dibuka. Laporan otomatis disalin ke clipboard.\\n\\n$report"
+                        text = "Aplikasi mengalami error saat dibuka. Laporan otomatis disalin ke clipboard.\n\n$report"
                         setTextColor(Color.WHITE)
                         setBackgroundColor(Color.BLACK)
                         textSize = 11f
@@ -351,6 +352,7 @@ class MainActivity : Activity() {
                 setColor(Color.rgb(5,5,5)); cornerRadius = dp(10).toFloat(); setStroke(dp(1), 0xff393939.toInt())
             }
         }
+        debug.visibility = View.GONE
         cameraScreen.addView(debug, LinearLayout.LayoutParams(-1, dp(190)).apply { topMargin = dp(8) })
         val cameraBack = Button(this).apply { text = "Kembali"; setOnClickListener { stopAll(); showHome(); } }
         cameraScreen.addView(cameraBack, LinearLayout.LayoutParams(-2, dp(44)).apply { topMargin = dp(6) })
@@ -408,18 +410,18 @@ class MainActivity : Activity() {
             "RumahCCTV", line
         )
         synchronized(diagnosticLog) {
-            diagnosticLog.append(line).append('\\n')
+            diagnosticLog.append(line).append('\n')
             if (diagnosticLog.length > 24000) diagnosticLog.delete(0, diagnosticLog.length - 24000)
         }
         if (::debug.isInitialized) runOnUiThread {
-            debug.append("\\n$line")
+            debug.append("\n$line")
             val layout = debug.layout
             if (layout != null) debug.scrollTo(0, layout.getLineTop(debug.lineCount) - debug.height)
         }
         if (level == "ERROR") {
             val report = synchronized(diagnosticLog) { diagnosticLog.toString() }
             runOnUiThread {
-                showErrorConsole("RUMAH CCTV ERROR REPORT\\nDevice: ${Build.MANUFACTURER} ${Build.MODEL}\\n\\n$report")
+                showErrorConsole("RUMAH CCTV ERROR REPORT\nDevice: ${Build.MANUFACTURER} ${Build.MODEL}\n\n$report")
             }
         }
     }
