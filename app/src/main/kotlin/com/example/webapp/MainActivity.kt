@@ -33,7 +33,8 @@ class MainActivity : Activity() {
     private val signalBase = "https://webrtc-signal.sudaapip.workers.dev"
     private val roomCodeDefault = "123456"
     private val http = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = Executors.newCachedThreadPool()
+    private val signalQueue = Executors.newSingleThreadExecutor()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var role = "unknown"
     private var roomCode = roomCodeDefault
@@ -67,6 +68,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var debug: TextView
     private lateinit var batteryText: TextView
+    private lateinit var cameraMessage: TextView
     private lateinit var homeScreen: LinearLayout
     private lateinit var detailScreen: FrameLayout
     private lateinit var cameraScreen: LinearLayout
@@ -252,8 +254,8 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         cameraScreen.addView(localRenderer, LinearLayout.LayoutParams(dp(260), dp(170)).apply { topMargin = dp(10) })
-        val message = text("Menyiapkan kamera otomatis…", 14f, 0xffc8c8c8.toInt())
-        cameraScreen.addView(message, LinearLayout.LayoutParams(-1, dp(40)))
+        cameraMessage = text("Menyiapkan kamera otomatis…", 14f, 0xffc8c8c8.toInt())
+        cameraScreen.addView(cameraMessage, LinearLayout.LayoutParams(-1, dp(40)))
         debug = text("[console] Menyiapkan halaman kamera…", 10f, 0xffd7f7d7.toInt()).apply {
             typeface = Typeface.MONOSPACE
             gravity = Gravity.TOP or Gravity.START
@@ -262,13 +264,17 @@ class MainActivity : Activity() {
                 setColor(Color.rgb(5,5,5)); cornerRadius = dp(10).toFloat(); setStroke(dp(1), 0xff393939.toInt())
             }
         }
-        cameraScreen.addView(debug, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
+        cameraScreen.addView(debug, LinearLayout.LayoutParams(-1, dp(190)).apply { topMargin = dp(8) })
         val cameraBack = Button(this).apply { text = "Kembali"; setOnClickListener { stopAll(); showHome(); } }
         cameraScreen.addView(cameraBack, LinearLayout.LayoutParams(-2, dp(44)).apply { topMargin = dp(6) })
 
         root.addView(homeScreen, FrameLayout.LayoutParams(-1, -1))
         root.addView(detailScreen, FrameLayout.LayoutParams(-1, -1))
-        root.addView(cameraScreen, FrameLayout.LayoutParams(-1, -1))
+        val cameraScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(cameraScreen, ViewGroup.LayoutParams(-1, -2))
+        }
+        root.addView(cameraScroll, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
         initRenderers()
     }
@@ -303,6 +309,7 @@ class MainActivity : Activity() {
     private fun setStatus(message: String) {
         runOnUiThread {
             if (::status.isInitialized) status.text = message
+            if (::cameraMessage.isInitialized) cameraMessage.text = message
             log("INFO", message)
         }
     }
@@ -545,7 +552,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendSignal(type: String, data: JSONObject) {
-        io.execute {
+        signalQueue.execute {
             try {
                 val body = JSONObject().put("type", type).put("data", data)
                     .toString().toRequestBody("application/json".toMediaType())
@@ -700,6 +707,7 @@ class MainActivity : Activity() {
         try { factory?.dispose() } catch (_: Exception) {}
         try { egl?.release() } catch (_: Exception) {}
         io.shutdownNow()
+        signalQueue.shutdownNow()
         super.onDestroy()
     }
 }
