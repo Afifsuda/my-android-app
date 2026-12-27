@@ -61,6 +61,8 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import androidx.webkit.WebViewAssetLoader
 import android.widget.Toast
 import android.provider.DocumentsContract
 import org.json.JSONArray
@@ -77,12 +79,25 @@ class MainActivity : Activity(), LifecycleOwner {
         super.onCreate(savedInstanceState)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
 
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#22272E"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.allowFileAccess = true
-            webViewClient = WebViewClient()
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): android.webkit.WebResourceResponse? {
+                    return assetLoader.shouldInterceptRequest(request.url)
+                        ?: super.shouldInterceptRequest(view, request)
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) {
                     runOnUiThread {
@@ -124,7 +139,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 }
             }
             addJavascriptInterface(AndroidBridge(this@MainActivity) { webView }, "AndroidBridge")
-            loadUrl("file:///android_asset/www/index.html")
+            loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
         }
 
         setContentView(webView)

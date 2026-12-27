@@ -54,4 +54,5 @@ dependencies {
     implementation("androidx.camera:camera-video:$cameraxVersion")
     implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("com.google.android.gms:play-services-maps:20.0.0")
+    implementation("androidx.webkit:webkit:1.12.1")
 }
