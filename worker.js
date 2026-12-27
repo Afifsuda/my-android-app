@@ -25,7 +25,7 @@ export default {
     }
 
     const match = url.pathname.match(/^\/signal\/(\d{6})$/);
-    if (!match) return json({ ok: true, service: "webrtc-signal", mode: "d1-polling" });
+    if (!match) return json({ ok: true, service: "webrtc-signal", mode: "d1-polling", database: env.DB ? "connected" : "missing" });
 
     if (!env.DB) return json({ error: "D1 binding DB belum dikonfigurasi" }, 500);
 
@@ -47,6 +47,7 @@ export default {
       const target = role === "viewer" ? "camera" : "viewer";
       // Offer awal dari kamera memulai sesi baru: buang signaling lama di room ini.
       if (role === "camera" && body.type === "offer") {
+        await env.DB.prepare("DELETE FROM signal_messages WHERE created_at < unixepoch() - ?").bind(MESSAGE_TTL_SECONDS).run();
         await env.DB.prepare("DELETE FROM signal_messages WHERE room_id = ?").bind(room).run();
       }
       const result = await env.DB.prepare(
