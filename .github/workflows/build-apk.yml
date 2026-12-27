@@ -40,6 +40,16 @@ jobs:
           mkdir -p ../app/libs
           cp android/libs/libtailscale.aar ../app/libs/libtailscale.aar
 
+      - name: Inspect exported libtailscale API
+        run: |
+          mkdir -p /tmp/ts-api
+          unzip -p app/libs/libtailscale.aar classes.jar > /tmp/ts-api/classes.jar
+          jar tf /tmp/ts-api/classes.jar | grep -E '^(libtailscale|go/Seq)' | head -200
+          for c in $(jar tf /tmp/ts-api/classes.jar | grep '^libtailscale/.*class$' | sed 's#/#.#g;s#\.class$##'); do
+            echo "===== $c ====="
+            javap -classpath /tmp/ts-api/classes.jar "$c" || true
+          done
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
