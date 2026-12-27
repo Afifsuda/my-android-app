@@ -944,32 +944,40 @@
       startCameraButton.style.display = 'none';
       cameraMessage.textContent = 'Meminta izin kamera dan mikrofon…';
       try {
-        logDebug('info', 'Meminta izin kamera belakang dan mikrofon…');
+        logDebug('info', 'Meminta akses kamera belakang terlebih dahulu…');
+        localStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            aspectRatio: { ideal: 16 / 9 },
+            width: { ideal: getQualityConfig().width },
+            height: { ideal: getQualityConfig().height },
+            frameRate: { ideal: getQualityConfig().fps, max: getQualityConfig().fps }
+          },
+          audio: false
+        });
+
+        // Buka mikrofon sebagai stream terpisah agar kegagalan audio
+        // tidak menggagalkan kamera pada beberapa perangkat Android.
         try {
-          localStream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: { ideal: 'environment' },
-              aspectRatio: { ideal: 16 / 9 },
-              width: { ideal: getQualityConfig().width },
-              height: { ideal: getQualityConfig().height },
-              frameRate: { ideal: getQualityConfig().fps, max: getQualityConfig().fps }
+          logDebug('info', 'Meminta akses mikrofon secara terpisah…');
+          const microphoneStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true
             },
-            audio: true
+            video: false
           });
+          const microphoneTrack = microphoneStream.getAudioTracks()[0];
+          if (microphoneTrack) {
+            localStream.addTrack(microphoneTrack);
+            logDebug('success', 'Mikrofon kamera aktif.');
+          } else {
+            logDebug('warn', 'Stream mikrofon tidak menghasilkan audio track.');
+          }
         } catch (audioError) {
-          logDebug('warn', 'Gagal mengaktifkan audio:', audioError.name, audioError.message || '');
-          logDebug('warn', 'Mencoba menjalankan kamera tanpa mikrofon…');
-          localStream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: { ideal: 'environment' },
-              aspectRatio: { ideal: 16 / 9 },
-              width: { ideal: getQualityConfig().width },
-              height: { ideal: getQualityConfig().height },
-              frameRate: { ideal: getQualityConfig().fps, max: getQualityConfig().fps }
-            },
-            audio: false
-          });
-          logDebug('warn', 'Kamera berjalan tanpa audio. Mikrofon tidak tersedia.');
+          logDebug('warn', 'Mikrofon belum dapat dibuka:', audioError.name, audioError.message || '');
+          logDebug('warn', 'Video tetap berjalan; audio kamera akan tidak tersedia sampai mikrofon bisa diakses.');
         }
 
         logDebug('success', 'Izin media diberikan. Video tracks:', localStream.getVideoTracks().length, 'Audio tracks:', localStream.getAudioTracks().length);
