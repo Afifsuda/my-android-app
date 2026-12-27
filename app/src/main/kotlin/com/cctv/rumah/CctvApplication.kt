@@ -262,16 +262,50 @@ class CctvApplication : Application(), AppContext {
     override fun bindSocketToNetwork(fd: Int): Boolean {
         return try {
             val connectivity = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
-            val network = connectivity.activeNetwork ?: return false
+
+            // activeNetwork can be the Tailscale VPN itself. Tailscale's control/DERP
+            // sockets must use a physical underlying network to avoid routing into
+            // their own tunnel.
+            val candidates = connectivity.allNetworks.mapNotNull { network ->
+                val capabilities = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+                if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ||
+                    !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                ) {
+                    null
+                } else {
+                    network to capabilities.hasCapability(
+                        android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED
+                    )
+                }
+            }
+            val network = candidates.firstOrNull { it.second }?.first
+                ?: candidates.firstOrNull()?.first
+                ?: return false
+
             ParcelFileDescriptor.fromFd(fd).use { descriptor ->
                 network.bindSocket(descriptor.fileDescriptor)
             }
             true
         } catch (e: Exception) {
-            Log.w(TAG, "Tidak dapat bind socket ke jaringan aktif", e)
+            Log.w(TAG, "Tidak dapat bind socket ke jaringan fisik", e)
             false
         }
     }
 
-    override fun getUserCACertsPEM(): ByteArray = ByteArray(0)
+    override fun getUserCACertsPEM(): ByteArray = try {
+        val certificates = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        val pem = StringBuilder()
+        for (alias in Collections.list(certificates.aliases())) {
+            if (!alias.startsWith("user:")) continue
+            val certificate = certificates.getCertificate(alias) ?: continue
+            val encoded = Base64.encodeToString(certificate.encoded, Base64.NO_WRAP)
+            pem.append("-----BEGIN CERTIFICATE-----\n")
+            encoded.chunked(64).forEach { pem.append(it).append('\n') }
+            pem.append("-----END CERTIFICATE-----\n")
+        }
+        pem.toString().toByteArray(Charsets.UTF_8)
+    } catch (error: Exception) {
+        Log.w(TAG, "Tidak dapat membaca sertifikat CA pengguna", error)
+        ByteArray(0)
+    }
 }
