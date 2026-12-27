@@ -156,14 +156,16 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(5.dp, 5.dp, 5.dp, 5.dp)
             background = roundedBg("#ffffff", 999f)
-            elevation = 8.dp.toFloat()
+            // Satu bayangan lembut untuk seluruh kapsul, bukan per tombol.
+            elevation = 7.dp.toFloat()
         }
 
         // Tombol Mic (Push-to-Talk)
         micBtn = CircleIconButton(this, IconType.MIC).apply {
             contentDescription = "Mic"
             setIdleColors("#f1f5f9", "#334155")
-            elevation = 3.dp.toFloat()
+            // Bayangan ditangani kapsul induk agar tidak bertumpuk.
+            elevation = 0f
         }
         micBtn.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -184,16 +186,14 @@ class MainActivity : Activity() {
         flashBtn = CircleIconButton(this, IconType.FLASH).apply {
             contentDescription = "Senter"
             setIdleColors("#f1f5f9", "#334155")
-            elevation = 3.dp.toFloat()
+            elevation = 0f
         }
         flashBtn.setOnClickListener {
             isFlashOn = !isFlashOn
             if (isFlashOn) {
                 flashBtn.setIdleColors("#60a5fa", "#ffffff")
-                flashBtn.elevation = 6.dp.toFloat()
             } else {
                 flashBtn.setIdleColors("#f1f5f9", "#334155")
-                flashBtn.elevation = 3.dp.toFloat()
             }
             addLog("Senter: ${if (isFlashOn) "ON" else "OFF"}")
         }
