@@ -68,7 +68,17 @@ jobs:
           echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
 
       - name: Build Release APK (arm64)
-        run: gradle assembleRelease --build-cache --no-daemon
+        run: |
+          set -o pipefail
+          gradle assembleRelease --build-cache --no-daemon --stacktrace 2>&1 | tee build-output.log
+
+      - name: Print Gradle failure details
+        if: failure()
+        run: |
+          if [ -f build-output.log ]; then
+            echo "===== LAST 350 LINES OF GRADLE OUTPUT ====="
+            tail -n 350 build-output.log
+          fi
 
       - name: Verify APK signing certificate
         run: |
