@@ -81,8 +81,69 @@ class MainActivity : Activity() {
     private lateinit var fpsSpinner: Spinner
     private lateinit var audioBitrateSpinner: Spinner
     private var cameraPermissionPending = false
+    private val diagnosticLog = StringBuilder()
+    @Volatile private var errorConsoleShown = false
+    private var previousExceptionHandler: Thread.UncaughtExceptionHandler? = null
+
+    private fun installCrashHandler() {
+        previousExceptionHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            val report = buildString {
+                append("RUMAH CCTV CRASH REPORT\\n")
+                append("Thread: ").append(thread.name).append("\\n")
+                append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\\n\\n")
+                append(android.util.Log.getStackTraceString(error))
+                synchronized(diagnosticLog) {
+                    if (diagnosticLog.isNotEmpty()) append("\\n\\n--- APP LOG ---\\n").append(diagnosticLog)
+                }
+            }
+            copyDiagnostic(report)
+            try {
+                if (thread === mainLooper.thread) {
+                    runOnUiThread { showErrorConsole(report) }
+                } else {
+                    mainHandler.post { showErrorConsole(report) }
+                }
+            } catch (_: Throwable) {}
+                // Keep the process alive where Android permits it so the report remains visible.
+        }
+    }
+
+    private fun copyDiagnostic(value: String) {
+        try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Rumah CCTV error report", value))
+        } catch (_: Throwable) {}
+    }
+
+    private fun showErrorConsole(report: String) {
+        if (errorConsoleShown) return
+        errorConsoleShown = true
+        copyDiagnostic(report)
+        val content = TextView(this).apply {
+            text = report
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.rgb(255, 220, 220))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(18, 18, 18))
+            addView(content)
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Aplikasi mengalami error")
+            .setMessage("Laporan error sudah otomatis disalin ke clipboard. Salinannya bisa langsung kamu paste ke chat.")
+            .setView(scroll)
+            .setCancelable(false)
+            .setPositiveButton("Tutup", null)
+            .show()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashHandler()
+        try {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.BLACK
@@ -108,6 +169,32 @@ class MainActivity : Activity() {
             log("WARN", "Model perangkat belum dikenali sebagai vivo 1901 / vivo 2007.")
         }
         updateBattery()
+        } catch (error: Throwable) {
+            val report = buildString {
+                append("RUMAH CCTV STARTUP ERROR\\n")
+                append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\\n\\n")
+                append(android.util.Log.getStackTraceString(error))
+                synchronized(diagnosticLog) {
+                    if (diagnosticLog.isNotEmpty()) append("\\n\\n--- APP LOG ---\\n").append(diagnosticLog)
+                }
+            }
+            copyDiagnostic(report)
+            try {
+                if (::root.isInitialized) showErrorConsole(report)
+                else {
+                    val fallback = TextView(this).apply {
+                        text = "Aplikasi mengalami error saat dibuka. Laporan otomatis disalin ke clipboard.\\n\\n$report"
+                        setTextColor(Color.WHITE)
+                        setBackgroundColor(Color.BLACK)
+                        textSize = 11f
+                        typeface = Typeface.MONOSPACE
+                        setPadding(20, 20, 20, 20)
+                        setTextIsSelectable(true)
+                    }
+                    setContentView(ScrollView(this).apply { addView(fallback) })
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -316,11 +403,24 @@ class MainActivity : Activity() {
 
     private fun log(level: String, message: String) {
         val line = "[${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())}] [$level] $message"
-        android.util.Log.println(if (level == "ERROR") android.util.Log.ERROR else android.util.Log.INFO, "RumahCCTV", line)
+        android.util.Log.println(
+            when (level) { "ERROR" -> android.util.Log.ERROR; "WARN" -> android.util.Log.WARN; else -> android.util.Log.INFO },
+            "RumahCCTV", line
+        )
+        synchronized(diagnosticLog) {
+            diagnosticLog.append(line).append('\\n')
+            if (diagnosticLog.length > 24000) diagnosticLog.delete(0, diagnosticLog.length - 24000)
+        }
         if (::debug.isInitialized) runOnUiThread {
-            debug.append("\n$line")
+            debug.append("\\n$line")
             val layout = debug.layout
             if (layout != null) debug.scrollTo(0, layout.getLineTop(debug.lineCount) - debug.height)
+        }
+        if (level == "ERROR") {
+            val report = synchronized(diagnosticLog) { diagnosticLog.toString() }
+            runOnUiThread {
+                showErrorConsole("RUMAH CCTV ERROR REPORT\\nDevice: ${Build.MANUFACTURER} ${Build.MODEL}\\n\\n$report")
+            }
         }
     }
 
