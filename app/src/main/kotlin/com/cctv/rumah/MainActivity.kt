@@ -154,7 +154,8 @@ class MainActivity : Activity() {
         capsuleLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(5.dp, 5.dp, 5.dp, 5.dp)
+            // Ruang ekstra agar bayangan tombol tidak terpotong oleh batas kapsul.
+            setPadding(10.dp, 10.dp, 10.dp, 10.dp)
             background = roundedBg("#ffffff", 999f)
             // Satu bayangan lembut untuk seluruh kapsul, bukan per tombol.
             elevation = 7.dp.toFloat()
