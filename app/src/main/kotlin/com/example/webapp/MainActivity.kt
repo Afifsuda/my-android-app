@@ -57,6 +57,7 @@ import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -69,6 +70,7 @@ class MainActivity : Activity(), LifecycleOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
     override fun getLifecycle(): Lifecycle = lifecycleRegistry
     private lateinit var webView: WebView
+    private var pendingWebPermissionRequest: PermissionRequest? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,7 +83,46 @@ class MainActivity : Activity(), LifecycleOwner {
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
             webViewClient = WebViewClient()
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    runOnUiThread {
+                        val allowedResources = request.resources.filter {
+                            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                                it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                        }
+                        if (allowedResources.isEmpty()) {
+                            request.deny()
+                            return@runOnUiThread
+                        }
+
+                        val missingPermissions = mutableListOf<String>()
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in allowedResources &&
+                            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            missingPermissions.add(Manifest.permission.CAMERA)
+                        }
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in allowedResources &&
+                            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            missingPermissions.add(Manifest.permission.RECORD_AUDIO)
+                        }
+
+                        if (missingPermissions.isEmpty()) {
+                            request.grant(allowedResources.toTypedArray())
+                        } else {
+                            pendingWebPermissionRequest?.deny()
+                            pendingWebPermissionRequest = request
+                            requestPermissions(missingPermissions.toTypedArray(), 4105)
+                        }
+                    }
+                }
+
+                override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                    if (pendingWebPermissionRequest === request) {
+                        pendingWebPermissionRequest = null
+                    }
+                }
+            }
             addJavascriptInterface(AndroidBridge(this@MainActivity) { webView }, "AndroidBridge")
             loadUrl("file:///android_asset/www/index.html")
         }
@@ -113,6 +154,36 @@ class MainActivity : Activity(), LifecycleOwner {
     override fun onDestroy() {
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4105) {
+            val request = pendingWebPermissionRequest
+            pendingWebPermissionRequest = null
+            if (request != null) {
+                val requestedResources = request.resources.filter {
+                    it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                }
+                val cameraGranted =
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE !in requestedResources ||
+                        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                val audioGranted =
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE !in requestedResources ||
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+                if (requestedResources.isNotEmpty() && cameraGranted && audioGranted) {
+                    request.grant(requestedResources.toTypedArray())
+                } else {
+                    request.deny()
+                }
+            }
+        }
     }
 
     @Deprecated("Deprecated in Java")

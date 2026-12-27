@@ -481,7 +481,6 @@
     <button class="camera-back" id="cameraBackButton" type="button">Kembali</button>
     <div class="debug-console" id="debugConsole" aria-live="polite">[console] Menyiapkan halaman kamera…</div>
   </section>
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
   <script>
     if (window.lucide) lucide.createIcons();
@@ -506,6 +505,28 @@
     const cameraBitrate = document.getElementById('cameraBitrate');
     const cameraFps = document.getElementById('cameraFps');
     const cameraAudioBitrate = document.getElementById('cameraAudioBitrate');
+    const SIGNAL_BASE = 'https://webrtc-signal.sudaapip.workers.dev';
+    const ICE_SERVERS = [
+      { urls: 'stun:stun.l.google.com:19302' }
+      // Tambahkan TURN server + credential pada konfigurasi ini sebelum deploy produksi.
+    ];
+    let peerConnection = null;
+    let localStream = null;
+    let remoteStream = null;
+    let pendingIceCandidates = [];
+    let remoteCameraAudio = null;
+    let pollTimer = null;
+    let pollBusy = false;
+    let signalCursor = 0;
+    let reconnectTimer = null;
+    let bitrateMonitorTimer = null;
+    let lastVideoStats = null;
+    let cameraReleaseTimer;
+    let talkbackStream = null;
+    let remoteTalkbackAudio = null;
+    let currentFacingMode = 'environment';
+    let torchEnabled = false;
+    const CONTROL_POLL_MS = 1200;
 
     function getQualityConfig() {
       const presets = {
@@ -538,6 +559,21 @@
       debugConsole.appendChild(line);
       debugConsole.scrollTop = debugConsole.scrollHeight;
     }
+
+    let deviceInfo = {};
+    try {
+      if (window.AndroidBridge && typeof AndroidBridge.getDeviceInfo === 'function') {
+        deviceInfo = JSON.parse(AndroidBridge.getDeviceInfo() || '{}');
+      }
+    } catch (error) {
+      logDebug('error', 'Gagal membaca model perangkat:', error.message || error);
+    }
+    const deviceModel = String(deviceInfo.model || '').toLowerCase();
+    const deviceRole = deviceModel.includes('1901')
+      ? 'viewer'
+      : deviceModel.includes('2007')
+        ? 'camera'
+        : 'unknown';
     window.addEventListener('error', event => {
       logDebug('error', event.message || 'JavaScript error', event.filename, event.lineno + ':' + event.colno);
     });
@@ -547,11 +583,8 @@
     logDebug('info', 'URL:', location.href);
     logDebug('info', 'Secure context:', window.isSecureContext);
     logDebug('info', 'getUserMedia tersedia:', !!navigator.mediaDevices?.getUserMedia);
-    logDebug('info', 'PeerJS tersedia:', !!window.Peer);
-    let peer = null;
-    let localStream = null;
-    let remoteCall = null;
-    let cameraReleaseTimer;
+    logDebug('info', 'Signaling Worker:', SIGNAL_BASE);
+    logDebug('info', 'RTCPeerConnection tersedia:', !!window.RTCPeerConnection);
 
     function setStreamStatus(message) {
       streamStatus.textContent = message;
@@ -576,78 +609,340 @@
     remoteVideo.addEventListener('resize', updateVideoOrientation);
     window.addEventListener('resize', updateVideoOrientation);
 
-    function makeRoomCode() {
-      return String(Math.floor(100000 + Math.random() * 900000));
+    function signalUrl(role) {
+      if (!/^\d{6}$/.test(cameraCode)) throw new Error('Kode ruang 6 digit belum diatur.');
+      return SIGNAL_BASE + '/signal/' + cameraCode + '?role=' + role;
     }
 
-    function startViewer() {
-      const code = makeRoomCode();
-      const peerId = 'rumah-' + code;
-      if (!window.Peer) {
-        setStreamStatus('Gagal memuat WebRTC');
-        logDebug('error', 'PeerJS tidak berhasil dimuat. Periksa koneksi internet/CDN.');
+    async function sendSignal(type, data) {
+      const response = await fetch(signalUrl(deviceRole), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ type, data })
+      });
+      if (!response.ok) throw new Error('Signal POST gagal: HTTP ' + response.status);
+      return response.json();
+    }
+
+    async function pollSignals() {
+      if (pollBusy || !peerConnection) return;
+      pollBusy = true;
+      try {
+        const response = await fetch(signalUrl(deviceRole) + '&after=' + signalCursor, {
+          cache: 'no-store'
+        });
+        if (!response.ok) throw new Error('Signal GET gagal: HTTP ' + response.status);
+        const payload = await response.json();
+        for (const message of payload.messages || []) {
+          signalCursor = Math.max(signalCursor, Number(message.id) || 0);
+          await handleSignal(message);
+        }
+      } catch (error) {
+        logDebug('warn', 'Polling signaling:', error.message || error);
+      } finally {
+        pollBusy = false;
+      }
+    }
+
+    function startSignalPolling() {
+      stopSignalPolling();
+      pollTimer = setInterval(pollSignals, CONTROL_POLL_MS);
+      pollSignals();
+    }
+
+    function stopSignalPolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = null;
+      pollBusy = false;
+    }
+
+    async function handleSignal(message) {
+      const pc = peerConnection;
+      if (!pc) return;
+      if (message.type === 'offer') {
+        await pc.setRemoteDescription(message.data);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        await sendSignal('answer', pc.localDescription);
+        for (const candidate of pendingIceCandidates.splice(0)) {
+          try { await pc.addIceCandidate(candidate); } catch (error) {
+            logDebug('warn', 'ICE tertunda ditolak:', error.message || error);
+          }
+        }
+        logDebug('success', 'Offer diterima; answer dikirim.');
+      } else if (message.type === 'answer') {
+        if (pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(message.data);
+          for (const candidate of pendingIceCandidates.splice(0)) {
+            try { await pc.addIceCandidate(candidate); } catch (error) {
+              logDebug('warn', 'ICE tertunda ditolak:', error.message || error);
+            }
+          }
+          logDebug('success', 'Answer remote diterima.');
+        }
+      } else if (message.type === 'candidate') {
+        if (!pc.remoteDescription) pendingIceCandidates.push(message.data);
+        else {
+          try { await pc.addIceCandidate(message.data); }
+          catch (error) { logDebug('warn', 'ICE candidate ditolak:', error.message || error); }
+        }
+      } else if (message.type === 'control' && deviceRole === 'camera') {
+        await handleRemoteControl(message.data || {});
+      }
+    }
+
+    function createPeerConnection() {
+      if (peerConnection) {
+        try { peerConnection.close(); } catch (_) {}
+      }
+      remoteStream = new MediaStream();
+      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      peerConnection = pc;
+      signalCursor = 0;
+      pendingIceCandidates = [];
+      pc.onicecandidate = event => {
+        if (event.candidate) sendSignal('candidate', event.candidate.toJSON())
+          .catch(error => logDebug('warn', 'Gagal mengirim ICE:', error.message || error));
+      };
+      pc.ontrack = event => {
+        const track = event.track;
+        if (track.kind === 'audio') {
+          const audioElement = deviceRole === 'camera'
+            ? (remoteTalkbackAudio ||= document.createElement('audio'))
+            : (remoteCameraAudio ||= document.createElement('audio'));
+          audioElement.autoplay = true;
+          if (!audioElement.isConnected) document.body.appendChild(audioElement);
+          audioElement.srcObject = event.streams[0] || new MediaStream([track]);
+          audioElement.play().catch(() => {});
+          logDebug('success', deviceRole === 'camera'
+            ? 'Audio talkback dari HP pemantau diterima.'
+            : 'Audio kamera diterima.');
+          return;
+        }
+        if (event.streams && event.streams[0]) {
+          remoteVideo.srcObject = event.streams[0];
+        } else {
+          remoteStream.addTrack(track);
+          remoteVideo.srcObject = remoteStream;
+        }
+        remoteVideo.play().catch(() => {});
+        updateVideoOrientation();
+        streamStatus.textContent = 'Kamera terhubung';
+        logDebug('success', 'Track diterima:', track.kind);
+      };
+      pc.onconnectionstatechange = () => {
+        logDebug('info', 'WebRTC state:', pc.connectionState);
+        if (pc.connectionState === 'connected') {
+          streamStatus.textContent = 'Kamera terhubung';
+          cameraMessage.textContent = 'Kamera terhubung';
+        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          streamStatus.textContent = 'Koneksi terputus • mencoba ulang…';
+          if (deviceRole === 'camera') scheduleCameraReconnect();
+        else if (deviceRole === 'viewer') {
+          if (remoteVideo.srcObject) remoteVideo.srcObject = null;
+          setTimeout(() => {
+            if (deviceRole === 'viewer' && (!peerConnection || peerConnection.connectionState !== 'connected')) startViewer();
+          }, 2500);
+        }
+        }
+      };
+      return pc;
+    }
+
+    async function startViewer() {
+      try {
+        cameraCode = cameraCode || '123456';
+        setStreamStatus('Menunggu kamera melalui signaling…');
+        const pc = createPeerConnection();
+        // Transceiver ini menegosiasikan jalur audio viewer -> kamera untuk talkback.
+        pc.addTransceiver('audio', { direction: 'sendrecv' });
+        startSignalPolling();
+      } catch (error) {
+        setStreamStatus('Gagal memulai signaling');
+        logDebug('error', error);
+      }
+    }
+
+    async function handleRemoteControl(data) {
+      const videoTrack = localStream?.getVideoTracks()[0];
+      if (data.action === 'switch-camera' && videoTrack) {
+        const next = currentFacingMode === 'environment' ? 'user' : 'environment';
+        try {
+          const replacement = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { exact: next } }, audio: false
+          });
+          const nextTrack = replacement.getVideoTracks()[0];
+          const sender = peerConnection?.getSenders().find(item => item.track?.kind === 'video');
+          if (sender && nextTrack) await sender.replaceTrack(nextTrack);
+          if (videoTrack) videoTrack.stop();
+          localStream.removeTrack(videoTrack);
+          localStream.addTrack(nextTrack);
+          currentFacingMode = next;
+          logDebug('success', 'Kamera pengirim diganti:', next);
+        } catch (error) {
+          logDebug('error', 'Gagal menukar kamera:', error.message || error);
+        }
+      } else if (data.action === 'torch') {
+        const track = localStream?.getVideoTracks()[0];
+        if (track?.getCapabilities?.().torch) {
+          try {
+            await track.applyConstraints({ advanced: [{ torch: !!data.enabled }] });
+            torchEnabled = !!data.enabled;
+            logDebug('success', 'Senter:', torchEnabled ? 'ON' : 'OFF');
+          } catch (error) {
+            logDebug('error', 'Gagal mengatur senter:', error.message || error);
+          }
+        } else {
+          logDebug('warn', 'Torch tidak didukung kamera ini.');
+        }
+      }
+    }
+
+    async function applySenderQuality(call) {
+      const quality = getQualityConfig();
+      let pc = call;
+      let videoSenderReady = false;
+
+      for (let attempt = 0; attempt < 20; attempt++) {
+        pc = call;
+        if (pc) {
+          const senders = pc.getSenders();
+          videoSenderReady = senders.some(sender => sender.track?.kind === 'video');
+          if (videoSenderReady) break;
+        }
+        if (pc?.connectionState === 'closed') {
+          logDebug('error', 'Koneksi ditutup sebelum pengaturan bitrate siap.');
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+
+      if (!pc || !videoSenderReady) {
+        logDebug('error', 'Sender video WebRTC tidak muncul; bitrate tidak dapat diterapkan.');
         return;
       }
-      logDebug('info', 'Membuat ruang:', peerId);
-      peer = new Peer(peerId);
-      setStreamStatus('Kode ' + code + ' • hubungkan HP kedua');
-      peer.on('open', id => {
-        logDebug('success', 'Peer viewer siap:', id);
-        streamStatus.textContent = 'Kode ' + code + ' • menunggu kamera';
-        streamStatus.title = 'Ketuk untuk menyalin kode kamera: ' + code;
-      });
-      peer.on('call', call => {
-        logDebug('info', 'Panggilan masuk dari:', call.peer);
-        if (remoteCall) remoteCall.close();
-        remoteCall = call;
-        call.answer();
-        call.on('stream', stream => {
-          logDebug('success', 'Stream diterima. Video tracks:', stream.getVideoTracks().length, 'Audio tracks:', stream.getAudioTracks().length);
-          remoteVideo.srcObject = stream;
-          remoteVideo.onloadedmetadata = updateVideoOrientation;
-          remoteVideo.play().catch(() => {});
-          updateVideoOrientation();
-          streamStatus.textContent = 'Kamera terhubung';
-        });
-        call.on('close', () => {
-          remoteVideo.srcObject = null;
-          remoteVideo.style.width = '100%';
-          remoteVideo.style.height = '100%';
-          streamStatus.textContent = 'Kamera terputus';
-        });
-        call.on('error', () => setStreamStatus('Koneksi kamera bermasalah'));
-      });
-      peer.on('error', error => {
-        logDebug('error', 'PeerJS viewer:', error.type, error.message || '');
-        streamStatus.textContent = error.type === 'unavailable-id'
-          ? 'Kode bentrok, muat ulang halaman'
-          : 'Koneksi gagal: ' + error.type;
-      });
-      streamStatus.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(code);
-          streamStatus.textContent = 'Kode disalin • ' + code;
-        } catch {
-          streamStatus.textContent = 'Kode kamera: ' + code;
+
+      logDebug('info', 'Menerapkan batas bitrate ke sender WebRTC…');
+      for (const sender of pc.getSenders()) {
+        if (!sender.track) continue;
+        const parameters = sender.getParameters();
+        if (!parameters.encodings || !parameters.encodings.length) {
+          parameters.encodings = [{}];
         }
-      });
-      streamStatus.title = 'Ketuk untuk menyalin kode kamera: ' + code;
+        if (sender.track.kind === 'video') {
+          parameters.encodings[0].maxBitrate = quality.bitrate;
+          parameters.encodings[0].maxFramerate = quality.fps;
+        } else if (sender.track.kind === 'audio') {
+          parameters.encodings[0].maxBitrate = quality.audioBitrate;
+        } else {
+          continue;
+        }
+
+        try {
+          await sender.setParameters(parameters);
+          logDebug('success', 'Batas ' + sender.track.kind + ' berhasil diterapkan:',
+            Math.round((sender.track.kind === 'video' ? quality.bitrate : quality.audioBitrate) / 1000) + ' kbps');
+        } catch (error) {
+          logDebug('error', 'Gagal menerapkan batas ' + sender.track.kind + ':', error.name, error.message || error);
+        }
+      }
+
+      logDebug('info', 'Target konfigurasi:', quality.width + 'x' + quality.height,
+        quality.fps + ' FPS, video ' + Math.round(quality.bitrate / 1000) +
+        ' kbps, audio ' + Math.round(quality.audioBitrate / 1000) + ' kbps');
+    }
+
+    function startBitrateMonitor(call) {
+      if (bitrateMonitorTimer) clearInterval(bitrateMonitorTimer);
+      lastVideoStats = null;
+      let lastLogAt = 0;
+
+      bitrateMonitorTimer = setInterval(async () => {
+        try {
+          const pc = call;
+          if (!pc || pc.connectionState === 'closed') return;
+          const stats = await pc.getStats();
+          let videoStat = null;
+          stats.forEach(report => {
+            if (report.type === 'outbound-rtp' &&
+                (report.kind === 'video' || report.mediaType === 'video') &&
+                !report.isRemote) {
+              videoStat = report;
+            }
+          });
+          if (!videoStat || typeof videoStat.bytesSent !== 'number') return;
+
+          const now = videoStat.timestamp || performance.now();
+          if (lastVideoStats) {
+            const elapsed = now - lastVideoStats.timestamp;
+            const bytes = videoStat.bytesSent - lastVideoStats.bytesSent;
+            if (elapsed > 0 && bytes >= 0) {
+              const kbps = (bytes * 8) / elapsed;
+              const rounded = Math.round(kbps);
+              const wallNow = Date.now();
+              if (wallNow - lastLogAt >= 3000) {
+                logDebug('info', 'Bitrate video aktual terkirim:', rounded, 'kbps');
+                lastLogAt = wallNow;
+              }
+            }
+          }
+          lastVideoStats = { bytesSent: videoStat.bytesSent, timestamp: now };
+        } catch (error) {
+          logDebug('warn', 'Statistik bitrate belum tersedia:', error.message || error);
+        }
+      }, 2000);
+    }
+
+    function scheduleCameraReconnect() {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (deviceRole === 'camera' && localStream) connectCameraToViewer();
+      }, 3000);
+    }
+
+    async function connectCameraToViewer() {
+      if (!localStream) return;
+      if (peerConnection && ['connected', 'connecting'].includes(peerConnection.connectionState)) return;
+      try {
+        stopSignalPolling();
+        const pc = createPeerConnection();
+        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+        await applySenderQuality(pc);
+        startBitrateMonitor(pc);
+        cameraMessage.textContent = 'Menunggu viewer…';
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await sendSignal('offer', pc.localDescription);
+        startSignalPolling();
+        logDebug('success', 'Offer dikirim ke viewer melalui Worker.');
+        const timeoutPc = pc;
+        setTimeout(() => {
+          if (peerConnection === timeoutPc && timeoutPc.connectionState !== 'connected') {
+            logDebug('warn', 'Belum tersambung setelah 25 detik; mencoba ulang.');
+            timeoutPc.close();
+            scheduleCameraReconnect();
+          }
+        }, 25000);
+      } catch (error) {
+        logDebug('error', 'Gagal membuat offer:', error.message || error);
+        scheduleCameraReconnect();
+      }
     }
 
     async function startCameraSender() {
-      logDebug('info', 'Tombol mulai kamera ditekan.');
-      if (cameraCode.length !== 6 || [...cameraCode].some(ch => ch < '0' || ch > '9')) {
-        cameraMessage.textContent = 'Masukkan kode 6 digit dari HP utama terlebih dahulu.';
-        logDebug('warn', 'Kode kamera belum valid.');
-        return;
-      }
+      logDebug('info', 'Memulai kamera otomatis untuk viewer tetap.');
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-        cameraMessage.textContent = 'Kamera butuh Preview HTTPS dan izin kamera dari browser.';
-        logDebug('error', 'getUserMedia diblokir: halaman bukan secure context atau API tidak tersedia.');
+        cameraMessage.textContent = 'Kamera tidak tersedia: halaman harus berjalan dalam secure context.';
+        logDebug('error', 'getUserMedia tidak tersedia atau halaman bukan secure context.');
+        startCameraButton.disabled = false;
+        startCameraButton.style.display = 'block';
         return;
       }
       startCameraButton.disabled = true;
-      cameraMessage.textContent = 'Meminta izin kamera…';
+      startCameraButton.style.display = 'none';
+      cameraMessage.textContent = 'Meminta izin kamera dan mikrofon…';
       try {
         logDebug('info', 'Meminta izin kamera belakang dan mikrofon…');
         try {
@@ -676,71 +971,56 @@
           });
           logDebug('warn', 'Kamera berjalan tanpa audio. Mikrofon tidak tersedia.');
         }
+
         logDebug('success', 'Izin media diberikan. Video tracks:', localStream.getVideoTracks().length, 'Audio tracks:', localStream.getAudioTracks().length);
         localVideo.srcObject = localStream;
         localVideo.hidden = false;
-        if (peer) {
-          try { peer.destroy(); } catch (error) { logDebug('warn', 'Gagal menutup peer viewer:', error); }
-          peer = null;
-        }
-        peer = new Peer();
-        logDebug('info', 'PeerJS dibuat, menunggu ID…');
-        peer.on('open', id => {
-          logDebug('success', 'Peer kamera siap:', id);
-          cameraMessage.textContent = 'Menghubungkan ke layar utama…';
-          logDebug('info', 'Memanggil tujuan:', 'rumah-' + cameraCode);
-          const call = peer.call('rumah-' + cameraCode, localStream);
-          if (call && call.peerConnection) {
-            const quality = getQualityConfig();
-            call.peerConnection.getSenders().forEach(sender => {
-              if (!sender.track) return;
-              const parameters = sender.getParameters();
-              parameters.encodings = parameters.encodings || [{}];
-              if (sender.track.kind === 'video') {
-                parameters.encodings[0].maxBitrate = quality.bitrate;
-                parameters.encodings[0].maxFramerate = quality.fps;
-              } else if (sender.track.kind === 'audio') {
-                parameters.encodings[0].maxBitrate = quality.audioBitrate;
-              }
-              sender.setParameters(parameters).then(() => {
-                logDebug('success', 'Bitrate ' + sender.track.kind + ' diterapkan:', Math.round((sender.track.kind === 'video' ? quality.bitrate : quality.audioBitrate) / 1000) + ' kbps');
-              }).catch(error => logDebug('warn', 'Pengaturan bitrate ' + sender.track.kind + ' tidak dapat diterapkan:', error.message || error));
-            });
-            logDebug('info', 'Konfigurasi streaming:', quality.width + 'x' + quality.height, quality.fps + ' FPS, video ' + Math.round(quality.bitrate / 1000) + ' kbps, audio ' + Math.round(quality.audioBitrate / 1000) + ' kbps');
-          }
-          if (!call) {
-            logDebug('error', 'PeerJS tidak mengembalikan objek panggilan.');
-            cameraMessage.textContent = 'Layar utama belum tersedia. Buka layar utama terlebih dahulu.';
-            startCameraButton.disabled = false;
-            return;
-          }
-          call.on('close', () => {
-            logDebug('warn', 'Panggilan ditutup.');
-            cameraMessage.textContent = 'Koneksi terputus.';
-            startCameraButton.disabled = false;
-          });
-          call.on('error', error => {
-            logDebug('error', 'Kesalahan panggilan:', error);
-            cameraMessage.textContent = 'Koneksi gagal. Coba mulai ulang kamera.';
-            startCameraButton.disabled = false;
-          });
-          cameraMessage.textContent = 'Kamera aktif • menunggu tampilan utama';
-        });
-        peer.on('error', error => {
-          logDebug('error', 'PeerJS kamera:', error.type, error.message || '');
-          cameraMessage.textContent = 'Koneksi gagal: ' + error.type;
-          startCameraButton.disabled = false;
-        });
+
+        cameraCode = cameraCode || '123456';
+        logDebug('info', 'Menggunakan room signaling:', cameraCode);
+        await connectCameraToViewer();
       } catch (error) {
         logDebug('error', 'Gagal membuka media:', error);
         cameraMessage.textContent = error.name === 'NotAllowedError'
           ? 'Izin kamera/mikrofon ditolak.'
           : 'Tidak bisa membuka kamera: ' + error.message;
         startCameraButton.disabled = false;
+        startCameraButton.style.display = 'block';
       }
     }
 
-    startViewer();
+    function initializeDeviceRole() {
+      logDebug('info', 'Model perangkat:', deviceInfo.model || 'tidak terdeteksi', 'Mode:', deviceRole);
+      cameraModeEntry.style.display = 'none';
+
+      if (deviceRole === 'viewer') {
+        homeScreen.classList.remove('active');
+        cameraPage.classList.remove('active');
+        detailScreen.classList.add('active');
+        startViewer();
+        return;
+      }
+
+      if (deviceRole === 'camera') {
+        homeScreen.classList.remove('active');
+        detailScreen.classList.remove('active');
+        cameraPage.classList.add('active');
+        cameraCodeEntry.style.display = 'none';
+        cameraBackButton.style.display = 'none';
+        startCameraButton.style.display = 'none';
+        cameraMessage.textContent = 'Menyiapkan kamera otomatis…';
+        startCameraSender();
+        return;
+      }
+
+      homeScreen.classList.add('active');
+      streamStatus.textContent = 'Model HP belum dikonfigurasi';
+      logDebug('error', 'Model harus vivo 1901 (Viewer) atau vivo 2007 (Camera).');
+    }
+
+    initializeDeviceRole();
+
+
 
     cameraModeEntry.addEventListener('click', () => {
       document.querySelectorAll('.screen').forEach(screen => screen.classList.remove('active'));
@@ -768,7 +1048,10 @@
       logDebug('info', 'Kode tujuan dimasukkan:', cameraCode);
     });
 
-    startCameraButton.addEventListener('click', startCameraSender);
+    startCameraButton.addEventListener('click', () => {
+      startCameraButton.style.display = 'none';
+      startCameraSender();
+    });
 
     cameraBackButton.addEventListener('click', () => {
       cameraPage.classList.remove('active');
@@ -777,7 +1060,8 @@
         localStream.getTracks().forEach(track => track.stop());
         localStream = null;
         localVideo.srcObject = null;
-        if (peer) { peer.destroy(); peer = null; }
+        stopSignalPolling();
+        if (peerConnection) { peerConnection.close(); peerConnection = null; }
         cameraCode = '';
         cameraCodeInput.value = '';
         cameraCodeEntry.hidden = false;
@@ -796,6 +1080,13 @@
         cameraButton.classList.remove('is-pressed');
       }, 110);
     }
+    cameraButton.addEventListener('click', async () => {
+      try {
+        await sendSignal('control', { action: 'switch-camera' });
+      } catch (error) {
+        logDebug('error', 'Perintah tukar kamera gagal dikirim:', error.message || error);
+      }
+    });
     cameraButton.addEventListener('pointerdown', pressCameraButton);
     cameraButton.addEventListener('pointerup', releaseCameraButton);
     cameraButton.addEventListener('pointercancel', releaseCameraButton);
@@ -805,18 +1096,48 @@
     });
     cameraButton.addEventListener('keyup', releaseCameraButton);
 
-    flashlightButton.addEventListener('click', () => {
+    flashlightButton.addEventListener('click', async () => {
       const pressed = flashlightButton.getAttribute('aria-pressed') !== 'true';
       flashlightButton.setAttribute('aria-pressed', String(pressed));
       flashlightButton.classList.toggle('is-pressed', pressed);
+      try {
+        await sendSignal('control', { action: 'torch', enabled: pressed });
+      } catch (error) {
+        logDebug('error', 'Perintah senter gagal dikirim:', error.message || error);
+      }
     });
 
-    micButton.addEventListener('click', () => {
+    micButton.addEventListener('click', async () => {
       const pressed = micButton.getAttribute('aria-pressed') !== 'true';
       micButton.setAttribute('aria-pressed', String(pressed));
       micButton.classList.toggle('is-pressed', pressed);
-      if (remoteVideo.srcObject) {
-        remoteVideo.srcObject.getAudioTracks().forEach(track => { track.enabled = !pressed; });
+      if (pressed) {
+        try {
+          talkbackStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          const track = talkbackStream.getAudioTracks()[0];
+          if (!peerConnection) throw new Error('Koneksi kamera belum tersedia.');
+          let sender = peerConnection.getSenders().find(item => item.track?.kind === 'audio' && item.track !== localStream?.getAudioTracks()[0]);
+          if (sender) await sender.replaceTrack(track);
+          else peerConnection.addTrack(track, talkbackStream);
+          if (peerConnection.signalingState === 'stable') {
+            const offer = await peerConnection.createOffer();
+            await peerConnection.setLocalDescription(offer);
+            await sendSignal('offer', peerConnection.localDescription);
+          }
+          logDebug('success', 'Talkback aktif: suara pemantau dikirim ke HP kamera.');
+        } catch (error) {
+          logDebug('error', 'Talkback gagal:', error.message || error);
+          micButton.setAttribute('aria-pressed', 'false');
+          micButton.classList.remove('is-pressed');
+          talkbackStream?.getTracks().forEach(track => track.stop());
+          talkbackStream = null;
+        }
+      } else {
+        const talkTrack = talkbackStream?.getAudioTracks()[0];
+        const sender = peerConnection?.getSenders().find(item => item.track === talkTrack);
+        if (sender) await sender.replaceTrack(null).catch(() => {});
+        talkbackStream?.getTracks().forEach(track => track.stop());
+        talkbackStream = null;
       }
     });
 

@@ -1,0 +1,9 @@
+name = "webrtc-signal"
+main = "worker.js"
+compatibility_date = "2026-12-27"
+workers_dev = true
+
+# D1 binding dikonfigurasi di Cloudflare Dashboard:
+# Workers & Pages > webrtc-signal > Settings > Bindings > Add > D1 database
+# Variable name: DB
+# Database: pilih database D1 yang dibuat untuk signaling
