@@ -25,20 +25,34 @@ jobs:
           packages: 'platform-tools'
 
       - name: Checkout official Tailscale Android source
+        id: tailscale
         uses: actions/checkout@v4
         with:
           repository: tailscale/tailscale-android
           path: tailscale-android
 
+      - name: Cache official libtailscale AAR (arm64)
+        id: tailscale-aar-cache
+        uses: actions/cache@v4
+        with:
+          path: tailscale-android/android/libs/libtailscale.aar
+          key: tailscale-aar-arm64-${{ steps.tailscale.outputs.commit }}
+
       - name: Build official libtailscale AAR (arm64)
+        if: steps.tailscale-aar-cache.outputs.cache-hit != 'true'
         working-directory: tailscale-android
         env:
           GOMOBILE_TARGET: android/arm64
         run: |
           make androidsdk
           make libtailscale GOMOBILE_TARGET=android/arm64
-          mkdir -p ../app/libs
-          cp android/libs/libtailscale.aar ../app/libs/libtailscale.aar
+
+      - name: Copy cached Tailscale AAR into app
+        run: |
+          test -s tailscale-android/android/libs/libtailscale.aar
+          mkdir -p app/libs
+          cp tailscale-android/android/libs/libtailscale.aar app/libs/libtailscale.aar
+          ls -lh app/libs/libtailscale.aar
 
       - name: Inspect exported libtailscale API
         run: |

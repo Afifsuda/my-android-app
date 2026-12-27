@@ -183,7 +183,7 @@ class MainActivity : Activity() {
         val input = EditText(this).apply {
             hint = "tskey-auth-..."
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            singleLine = true
+            setSingleLine(true)
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Aktifkan Tailscale")
