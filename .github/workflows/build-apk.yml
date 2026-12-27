@@ -10,7 +10,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Checkout CctvHome
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -19,10 +19,29 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Checkout official Tailscale Android source
+        uses: actions/checkout@v4
+        with:
+          repository: tailscale/tailscale-android
+          path: tailscale-android
+
+      - name: Build official libtailscale AAR (arm64)
+        working-directory: tailscale-android
+        env:
+          GOMOBILE_TARGET: android/arm64
+        run: |
+          make androidsdk
+          make libtailscale GOMOBILE_TARGET=android/arm64
+          mkdir -p ../app/libs
+          cp android/libs/libtailscale.aar ../app/libs/libtailscale.aar
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.5.0'
+          gradle-version: '8.9'
           cache-read-only: false
 
       - name: Restore Debug Keystore
@@ -31,7 +50,7 @@ jobs:
         run: |
           mkdir -p ~/.android
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "::error::Secret DEBUG_KEYSTORE_BASE64 belum diisi! Tambahkan secret tersebut di Settings > Secrets and variables > Actions agar APK selalu memakai kunci permanen dan bisa di-update tanpa uninstall."
+            echo "::error::Secret DEBUG_KEYSTORE_BASE64 belum diisi!"
             exit 1
           fi
           echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
