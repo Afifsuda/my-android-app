@@ -99,6 +99,46 @@ class CctvApplication : Application(), AppContext {
         return "Auth Key diterima. Identitas perangkat tersimpan di penyimpanan aplikasi."
     }
 
+    /**
+     * Changes the daemon's persistent WantRunning preference through LocalAPI.
+     * PATCH is required for the masked preferences endpoint.
+     */
+    fun setWantRunning(wantRunning: Boolean) {
+        val payload = JSONObject()
+            .put("WantRunning", wantRunning)
+            .put("WantRunningSet", true)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+
+        val body = object : TailscaleInputStream {
+            private val input = ByteArrayInputStream(payload)
+            override fun read(): ByteArray {
+                val buffer = ByteArray(8192)
+                val count = input.read(buffer)
+                return if (count < 0) ByteArray(0) else buffer.copyOf(count)
+            }
+            override fun close() {
+                input.close()
+            }
+        }
+
+        val response = ensureBackend().callLocalAPI(
+            30000,
+            "PATCH",
+            "/localapi/v0/prefs",
+            body
+        )
+        val status = response.statusCode()
+        if (status !in 200..299) {
+            val responseBody = try {
+                String(response.bodyBytes(), Charsets.UTF_8)
+            } catch (_: Exception) {
+                ""
+            }
+            throw IllegalStateException("Gagal mengubah status Tailscale (HTTP $status): $responseBody")
+        }
+    }
+
     fun markUnregistered() {
         getSharedPreferences(VPN_PREFS, MODE_PRIVATE).edit()
             .putBoolean(KEY_REGISTERED, false)

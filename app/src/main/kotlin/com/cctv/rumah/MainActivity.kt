@@ -243,6 +243,9 @@ class MainActivity : Activity() {
                     app.registerWithAuthKey(authKey)
                 } else {
                     app.ensureBackend()
+                    // A previous disconnect sets WantRunning=false; re-enable it before
+                    // asking the Android VPN service to establish the tunnel again.
+                    app.setWantRunning(true)
                 }
 
                 val serviceIntent = Intent(this, TailscaleVpnService::class.java)

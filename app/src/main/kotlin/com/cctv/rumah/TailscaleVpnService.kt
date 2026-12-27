@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.system.OsConstants
+import android.util.Log
 import libtailscale.IPNService
 import libtailscale.Libtailscale
 import libtailscale.ParcelFileDescriptor as TailscaleParcelFileDescriptor
@@ -36,6 +37,13 @@ class TailscaleVpnService : VpnService(), IPNService {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                // Stop the backend preference first; otherwise Tailscale can immediately
+                // request the VPN tunnel again after serviceDisconnect().
+                try {
+                    CctvApplication.get().setWantRunning(false)
+                } catch (error: Exception) {
+                    Log.e("CctvHome-Tailscale", "Gagal menonaktifkan WantRunning", error)
+                }
                 updateVpnStatus(false)
                 close()
                 return START_NOT_STICKY
@@ -44,8 +52,11 @@ class TailscaleVpnService : VpnService(), IPNService {
                 startForeground(NOTIFICATION_ID, buildNotification())
                 closed = false
                 try {
+                    // Also handles START_STICKY recreation and already-registered devices.
+                    CctvApplication.get().setWantRunning(true)
                     Libtailscale.requestVPN(this)
                 } catch (error: Exception) {
+                    Log.e("CctvHome-Tailscale", "Gagal memulai VPN Tailscale", error)
                     updateVpnStatus(false)
                     stopSelf()
                 }
@@ -96,7 +107,15 @@ class TailscaleVpnService : VpnService(), IPNService {
     }
 
     override fun onRevoke() {
+        // Android revoked VPN consent, so leave the daemon stopped until the user
+        // explicitly grants VPN permission again.
+        try {
+            CctvApplication.get().setWantRunning(false)
+        } catch (error: Exception) {
+            Log.e("CctvHome-Tailscale", "Gagal menyimpan status VPN saat izin dicabut", error)
+        }
         close()
+        updateVpnStatus(false)
         super.onRevoke()
     }
 
