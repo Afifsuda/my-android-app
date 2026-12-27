@@ -1268,8 +1268,13 @@ class MainActivity : Activity(), LifecycleOwner {
             val obj = arr.optJSONObject(i) ?: continue
             val appName = obj.optString("appName", "Project")
             val pkg = obj.optString("packageName", "-")
-            val badge = obj.optString("badge", "Kotlin")
-            val minSdk = obj.optString("minSdk", "30")
+            val rawLocation = obj.optString("location", "").trim()
+            val rawTreeUri = obj.optString("treeUri", "").trim()
+            val displayLocation = when {
+                rawLocation.isNotEmpty() -> rawLocation
+                rawTreeUri.isNotEmpty() -> Uri.decode(rawTreeUri).substringAfterLast(':').ifBlank { rawTreeUri }
+                else -> "-"
+            }
             val updatedAt = obj.optLong("updatedAt", 0L)
             val accentHex = obj.optString("accentHex", "#2563EB")
             val projId = obj.optString("id", "")
@@ -1306,9 +1311,12 @@ class MainActivity : Activity(), LifecycleOwner {
                 setTextColor(textSub())
             })
             info.addView(TextView(this).apply {
-                text = "$badge · API $minSdk · ${formatShortDate(updatedAt)}"
+                text = displayLocation
                 textSize = 10f
+                typeface = monoFont
                 setTextColor(textMuted())
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             })
 
             // 2-tap inline Hapus -> Yakin?
@@ -1318,7 +1326,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 text = "Hapus"
                 textSize = 10.5f
                 setTextColor(dangerText())
-                setPadding(dp(8), dp(5), dp(8), dp(5))
+                setPadding(dp(4), dp(2), dp(4), dp(2))
             }
             delBtn.setOnClickListener {
                 if (armed) {
@@ -1345,9 +1353,24 @@ class MainActivity : Activity(), LifecycleOwner {
                 }
             }
 
+            val rightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+            }
+            rightCol.addView(TextView(this).apply {
+                text = formatShortDate(updatedAt)
+                textSize = 9.5f
+                setTextColor(textMuted())
+                setPadding(dp(4), 0, dp(4), dp(6))
+            })
+            rightCol.addView(delBtn)
+
             row.addView(icon, LinearLayout.LayoutParams(dp(30), dp(30)))
             row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(delBtn)
+            row.addView(rightCol, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
             openProjectList.addView(row, lpMatchWrap(0, 0, 0, 6))
         }
     }
