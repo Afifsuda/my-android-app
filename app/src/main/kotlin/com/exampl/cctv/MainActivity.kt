@@ -6,9 +6,8 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Bundle
-import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -20,9 +19,10 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private val PERMISSION_REQUEST_CODE = 101
 
-    // UI lokal di dalam APK (folder app/src/main/assets/) - video/audio tetap global via PeerJS
-    private val URL_PEMANTAU = "file:///android_asset/www/index.html"
-    private val URL_PENGIRIM = "file:///android_asset/www/sender.html"
+    // Gunakan domain virtual HTTPS agar WebRTC (kamera/mic/PeerJS) dianggap Secure Context!
+    private val BASE_HOST = "appassets.androidplatform.net"
+    private val URL_PEMANTAU = "https://$BASE_HOST/www/index.html"
+    private val URL_PENGIRIM = "https://$BASE_HOST/www/sender.html"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,7 +46,34 @@ class MainActivity : Activity() {
         settings.mediaPlaybackRequiresUserGesture = false // Bebas blokir autoplay audio/video!
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
 
-        webView.webViewClient = WebViewClient()
+        webView.webViewClient = object : WebViewClient() {
+            // Sajikan file lokal dari folder assets/ melalui origin HTTPS virtual
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                val uri = request.url
+                if (uri.host == BASE_HOST) {
+                    val assetPath = uri.path?.removePrefix("/") ?: return null
+                    return try {
+                        val inputStream = assets.open(assetPath)
+                        val mimeType = when {
+                            assetPath.endsWith(".html") -> "text/html"
+                            assetPath.endsWith(".js") -> "application/javascript"
+                            assetPath.endsWith(".css") -> "text/css"
+                            assetPath.endsWith(".json") -> "application/json"
+                            assetPath.endsWith(".png") -> "image/png"
+                            assetPath.endsWith(".svg") -> "image/svg+xml"
+                            else -> "application/octet-stream"
+                        }
+                        WebResourceResponse(mimeType, "UTF-8", inputStream)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+        }
         webView.webChromeClient = object : WebChromeClient() {
             // Otomatis izinkan kamera & mikrofon untuk WebRTC di dalam APK
             override fun onPermissionRequest(request: PermissionRequest) {
