@@ -20,9 +20,9 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private val PERMISSION_REQUEST_CODE = 101
 
-    // UI lokal di dalam APK (folder app/src/main/assets/www/) - video/audio tetap global via PeerJS
-    private val URL_PEMANTAU = "file:///android_asset/www/index.html"
-    private val URL_PENGIRIM = "file:///android_asset/www/sender.html"
+    // UI lokal di dalam APK (folder app/src/main/assets/) - video/audio tetap global via PeerJS
+    private val URL_PEMANTAU = "file:///android_asset/index.html"
+    private val URL_PENGIRIM = "file:///android_asset/sender.html"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

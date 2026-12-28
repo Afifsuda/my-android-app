@@ -68,9 +68,46 @@
             text-align: center;
             white-space: nowrap;
         }
+
+        /* Mini Console Overlay untuk debug di dalam APK */
+        .debug-console {
+            position: fixed;
+            left: 8px;
+            right: 8px;
+            bottom: max(56px, env(safe-area-inset-bottom));
+            max-height: 180px;
+            background: rgba(0, 0, 0, 0.82);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 8px;
+            color: #00ff88;
+            font-family: monospace;
+            font-size: 11px;
+            padding: 6px;
+            overflow-y: auto;
+            z-index: 9999;
+            pointer-events: auto;
+            touch-action: pan-y;
+        }
+        .debug-console .log-warn { color: #ffcc00; }
+        .debug-console .log-err { color: #ff453a; }
+        .debug-toggle {
+            position: fixed;
+            top: max(16px, env(safe-area-inset-top));
+            left: max(16px, env(safe-area-inset-left));
+            background: rgba(255, 255, 255, 0.2);
+            color: #fff;
+            border: 1px solid rgba(255, 255, 255, 0.4);
+            border-radius: 6px;
+            padding: 4px 8px;
+            font-size: 11px;
+            font-family: monospace;
+            z-index: 10000;
+        }
     </style>
 </head>
 <body>
+    <button id="debugToggle" class="debug-toggle">LOG</button>
+    <div id="debugConsole" class="debug-console"></div>
     <button id="startCallBtn" class="start-btn" aria-label="Status Kamera">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="23 7 16 12 23 17 23 7"></polygon>
@@ -84,6 +121,39 @@
 
     <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
     <script>
+        (function () {
+            const box = document.getElementById('debugConsole');
+            const toggle = document.getElementById('debugToggle');
+            toggle.addEventListener('click', () => {
+                box.style.display = box.style.display === 'none' ? 'block' : 'none';
+            });
+            function appendLog(type, args) {
+                const line = document.createElement('div');
+                if (type === 'warn') line.className = 'log-warn';
+                if (type === 'error') line.className = 'log-err';
+                const time = new Date().toLocaleTimeString('id-ID', { hour12: false });
+                const text = Array.from(args).map(a => {
+                    if (a instanceof Error) return a.message;
+                    if (typeof a === 'object') {
+                        try { return JSON.stringify(a); } catch { return String(a); }
+                    }
+                    return String(a);
+                }).join(' ');
+                line.textContent = `[${time}] ${text}`;
+                box.appendChild(line);
+                box.scrollTop = box.scrollHeight;
+            }
+            const origLog = console.log;
+            const origWarn = console.warn;
+            const origErr = console.error;
+            console.log = (...a) => { origLog(...a); appendLog('log', a); };
+            console.warn = (...a) => { origWarn(...a); appendLog('warn', a); };
+            console.error = (...a) => { origErr(...a); appendLog('error', a); };
+            window.addEventListener('error', (e) => appendLog('error', ['ERR:', e.message]));
+            window.addEventListener('unhandledrejection', (e) => appendLog('error', ['PROMISE:', e.reason]));
+            console.log('Pengirim siap. Peer tersedia:', typeof Peer !== 'undefined');
+        })();
+
         const startCallBtn = document.getElementById('startCallBtn');
         const remoteAudio = document.getElementById('remoteAudio');
         const statusText = document.getElementById('statusText');
