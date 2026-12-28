@@ -135,6 +135,16 @@
             font-family: monospace;
             z-index: 10000;
         }
+
+        /* Penting: Jangan pakai display:none agar WebView Android tetap me-decode frame video */
+        #remoteVideo {
+            position: fixed;
+            width: 1px;
+            height: 1px;
+            opacity: 0.01;
+            pointer-events: none;
+            z-index: -1;
+        }
     </style>
 </head>
 <body>
@@ -166,7 +176,7 @@
     <div id="statusText" class="status-text">Menghubungkan ke server...</div>
 
     <!-- Elemen tersembunyi untuk menerima video & audio dari pengirim -->
-    <video id="remoteVideo" autoplay playsinline muted style="display:none;"></video>
+    <video id="remoteVideo" autoplay playsinline muted></video>
     <audio id="remoteAudio" autoplay playsinline></audio>
 
     <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -367,6 +377,9 @@
 
             // Buka jalur data untuk kontrol flash
             dataConn = peer.connect(SENDER_ID);
+            dataConn.on('open', () => {
+                console.log('DataConn (Flash) terhubung!');
+            });
             dataConn.on('close', () => {
                 dataConn = null;
             });
@@ -392,15 +405,23 @@
                 return;
             }
 
+            if (currentCall.peerConnection) {
+                currentCall.peerConnection.addEventListener('iceconnectionstatechange', () => {
+                    console.log('ICE state:', currentCall.peerConnection.iceConnectionState);
+                });
+            }
+
             currentCall.on('stream', (remoteStream) => {
-                console.log('Stream video/audio diterima!');
+                console.log('Stream diterima! videoTracks:', remoteStream.getVideoTracks().length, 'audioTracks:', remoteStream.getAudioTracks().length);
                 if (reconnectTimer) {
                     clearTimeout(reconnectTimer);
                     reconnectTimer = null;
                 }
                 remoteVideo.srcObject = remoteStream;
                 remoteAudio.srcObject = remoteStream;
-                remoteVideo.play().catch(() => {});
+                remoteVideo.play().then(() => {
+                    console.log('remoteVideo playing!');
+                }).catch((e) => console.warn('remoteVideo play err:', e));
                 remoteAudio.play().catch(() => {});
                 isRemotePlaying = true;
                 setStatus('Terhubung, cek jalur...');
@@ -416,7 +437,8 @@
                 scheduleReconnect(3000);
             });
 
-            currentCall.on('error', () => {
+            currentCall.on('error', (err) => {
+                console.error('Call error:', err);
                 scheduleReconnect(3000);
             });
         }
