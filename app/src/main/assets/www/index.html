@@ -240,12 +240,31 @@
             const dst = audioCtx.createMediaStreamDestination();
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
-            gain.gain.value = 0; // benar-benar senyap
+            gain.gain.value = 0;
             osc.connect(gain);
             gain.connect(dst);
             osc.start();
             dummyStream = dst.stream;
             return dummyStream;
+        }
+
+        function attachRemoteStream(remoteStream) {
+            if (!remoteStream) return;
+            if (reconnectTimer) {
+                clearTimeout(reconnectTimer);
+                reconnectTimer = null;
+            }
+            if (remoteVideo.srcObject !== remoteStream) {
+                remoteVideo.srcObject = remoteStream;
+                remoteAudio.srcObject = remoteStream;
+            }
+            remoteVideo.play().then(() => {
+                console.log('remoteVideo playing!');
+            }).catch((e) => console.warn('remoteVideo play err:', e));
+            remoteAudio.play().catch(() => {});
+            isRemotePlaying = true;
+            setStatus('Terhubung, cek jalur...');
+            setTimeout(() => checkConnectionType(currentCall?.peerConnection), 1000);
         }
 
         function triggerHaptic(duration = 10) {
@@ -409,23 +428,17 @@
                 currentCall.peerConnection.addEventListener('iceconnectionstatechange', () => {
                     console.log('ICE state:', currentCall.peerConnection.iceConnectionState);
                 });
+                currentCall.peerConnection.addEventListener('track', (event) => {
+                    console.log('ontrack diterima:', event.track.kind);
+                    if (event.streams && event.streams[0]) {
+                        attachRemoteStream(event.streams[0]);
+                    }
+                });
             }
 
             currentCall.on('stream', (remoteStream) => {
                 console.log('Stream diterima! videoTracks:', remoteStream.getVideoTracks().length, 'audioTracks:', remoteStream.getAudioTracks().length);
-                if (reconnectTimer) {
-                    clearTimeout(reconnectTimer);
-                    reconnectTimer = null;
-                }
-                remoteVideo.srcObject = remoteStream;
-                remoteAudio.srcObject = remoteStream;
-                remoteVideo.play().then(() => {
-                    console.log('remoteVideo playing!');
-                }).catch((e) => console.warn('remoteVideo play err:', e));
-                remoteAudio.play().catch(() => {});
-                isRemotePlaying = true;
-                setStatus('Terhubung, cek jalur...');
-                setTimeout(() => checkConnectionType(currentCall?.peerConnection), 1000);
+                attachRemoteStream(remoteStream);
             });
 
             currentCall.on('close', () => {
