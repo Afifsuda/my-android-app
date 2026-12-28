@@ -69,7 +69,6 @@
             white-space: nowrap;
         }
 
-        /* Mini Console Overlay untuk debug di dalam APK */
         .debug-console {
             position: fixed;
             left: 8px;
@@ -158,7 +157,6 @@
         const remoteAudio = document.getElementById('remoteAudio');
         const statusText = document.getElementById('statusText');
 
-        // ID tetap agar pemantau bisa langsung memanggil kapan saja
         const SENDER_ID = 'cctv-sender-9x2k';
 
         let peer = null;
@@ -185,7 +183,9 @@
         }
 
         async function ensureCamera() {
-            if (localStream) return localStream;
+            if (localStream && localStream.getVideoTracks().length > 0 && localStream.getVideoTracks()[0].readyState === 'live') {
+                return localStream;
+            }
             const videoConstraints = {
                 facingMode: { ideal: 'environment' },
                 width: { ideal: 1280 },
@@ -196,23 +196,16 @@
                     video: videoConstraints,
                     audio: true
                 });
-                console.log('Kamera + Mic pengirim aktif');
+                console.log('Kamera + Mic aktif, tracks:', localStream.getTracks().length);
             } catch (err) {
-                console.warn('Mic pengirim gagal, fallback video saja:', err);
+                console.warn('Mic gagal, fallback video saja:', err);
                 localStream = await navigator.mediaDevices.getUserMedia({
                     video: videoConstraints,
                     audio: false
                 });
-                console.log('Kamera pengirim aktif (tanpa mic)');
+                console.log('Kamera aktif (tanpa mic), tracks:', localStream.getTracks().length);
             }
             return localStream;
-        }
-
-        function stopCamera() {
-            if (localStream) {
-                localStream.getTracks().forEach(t => t.stop());
-                localStream = null;
-            }
         }
 
         function initPeer() {
@@ -233,8 +226,8 @@
                 setStatus('Standby (menunggu pemantau aktif)');
             });
 
-            // Terima jalur data untuk kontrol flash
             peer.on('connection', (conn) => {
+                console.log('DataConn (Flash) masuk');
                 dataConn = conn;
                 dataConn.on('data', (msg) => {
                     if (msg && msg.type === 'flash') {
@@ -246,20 +239,24 @@
                 });
             });
 
-            // Otomatis nyalakan kamera & tombol merah saat pemantau memanggil
-            peer.on('call', async (call) => {
+            peer.on('call', (call) => {
                 console.log('Panggilan masuk dari pemantau!');
                 currentCall = call;
                 startCallBtn.classList.add('active');
                 setStatus('Pemantau terhubung (Live)');
 
-                try {
-                    const stream = await ensureCamera();
+                const answerWithStream = (stream) => {
+                    console.log('Menjawab call dengan', stream.getVideoTracks().length, 'video,', stream.getAudioTracks().length, 'audio');
                     call.answer(stream);
-                } catch (err) {
-                    console.error('Gagal akses kamera:', err);
-                    setStatus('Gagal akses kamera');
-                    return;
+                };
+
+                if (localStream && localStream.getVideoTracks().length > 0) {
+                    answerWithStream(localStream);
+                } else {
+                    ensureCamera().then(answerWithStream).catch((err) => {
+                        console.error('Gagal akses kamera:', err);
+                        setStatus('Gagal akses kamera');
+                    });
                 }
 
                 call.on('stream', (remoteStream) => {
@@ -268,8 +265,8 @@
                 });
 
                 call.on('close', () => {
+                    console.log('Panggilan ditutup');
                     startCallBtn.classList.remove('active');
-                    stopCamera();
                     setStatus('Standby (menunggu pemantau aktif)');
                 });
             });
@@ -292,15 +289,21 @@
             });
         }
 
-        // Klik tombol hanya untuk buka blokir audio atau restart standby jika perlu
         startCallBtn.addEventListener('click', () => {
             remoteAudio.play().catch(() => {});
+            ensureCamera().catch((e) => console.error('Kamera gagal:', e));
             if (!peer || peer.destroyed) {
                 initPeer();
             }
         });
 
-        window.addEventListener('load', () => {
+        window.addEventListener('load', async () => {
+            // Siapkan kamera lebih awal supaya saat panggilan masuk bisa langsung dijawab tanpa jeda
+            try {
+                await ensureCamera();
+            } catch (e) {
+                console.error('Gagal inisialisasi kamera awal:', e);
+            }
             initPeer();
         });
     </script>
