@@ -219,9 +219,24 @@
         let currentCall = null;
         let dataConn = null;
         let localAudioStream = null;
+        let dummyStream = null;
         let isRemotePlaying = false;
         let isFlashOn = false;
         let reconnectTimer = null;
+
+        function createSilentAudioStream() {
+            if (dummyStream) return dummyStream;
+            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            const dst = audioCtx.createMediaStreamDestination();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            gain.gain.value = 0; // benar-benar senyap
+            osc.connect(gain);
+            gain.connect(dst);
+            osc.start();
+            dummyStream = dst.stream;
+            return dummyStream;
+        }
 
         function triggerHaptic(duration = 10) {
             if (navigator.vibrate && navigator.userActivation?.hasBeenActive) {
@@ -356,23 +371,29 @@
                 dataConn = null;
             });
 
-            // Siapkan mic pemantau (mute sampai tombol mic ditahan)
-            try {
-                if (!localAudioStream) {
+            // Siapkan mic pemantau (fallback ke silent stream jika gagal agar video tetap jalan)
+            let streamToCall = localAudioStream;
+            if (!streamToCall) {
+                try {
                     localAudioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                    localAudioStream.getAudioTracks().forEach(t => t.enabled = false);
+                    streamToCall = localAudioStream;
+                    console.log('Mic pemantau aktif (standby mute)');
+                } catch (err) {
+                    console.warn('Mic gagal, pakai silent stream:', err);
+                    streamToCall = createSilentAudioStream();
                 }
-                localAudioStream.getAudioTracks().forEach(t => t.enabled = false);
-            } catch (err) {
-                console.warn('Izin mic pemantau ditolak:', err);
             }
 
-            currentCall = peer.call(SENDER_ID, localAudioStream || undefined);
+            console.log('Memanggil', SENDER_ID);
+            currentCall = peer.call(SENDER_ID, streamToCall);
             if (!currentCall) {
                 scheduleReconnect(3000);
                 return;
             }
 
             currentCall.on('stream', (remoteStream) => {
+                console.log('Stream video/audio diterima!');
                 if (reconnectTimer) {
                     clearTimeout(reconnectTimer);
                     reconnectTimer = null;
@@ -410,7 +431,8 @@
                 }
             });
 
-            peer.on('open', () => {
+            peer.on('open', (id) => {
+                console.log('Peer pemantau open, ID:', id);
                 callSender();
             });
 
