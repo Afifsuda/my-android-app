@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, viewport-fit=cover, user-scalable=no">
+    <title>Pemantau CCTV</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html, body {
+            background-color: #000000;
+            width: 100%;
+            height: 100%;
+            min-height: 100vh;
+            min-height: 100dvh;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            overflow: hidden;
+            touch-action: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        /* Canvas 16:9 di tengah layar */
+        #cctvCanvas {
+            width: 100%;
+            max-width: 100vw;
+            aspect-ratio: 16 / 9;
+            background-color: #111111;
+            display: block;
+        }
+
+        /* Tombol bulat di pojok kanan atas */
+        .top-right-buttons {
+            position: fixed;
+            top: max(16px, env(safe-area-inset-top));
+            right: max(16px, env(safe-area-inset-right));
+            display: flex;
+            gap: 10px;
+            background: rgba(255, 255, 255, 0.85);
+            padding: 6px;
+            border-radius: 999px;
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            z-index: 10;
+        }
+
+        .round-btn {
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            border: none;
+            background: #ffffff;
+            color: #1c1c1e;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+            transition: transform 0.12s ease, background-color 0.2s ease, color 0.2s ease;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .round-btn:active {
+            transform: scale(0.92);
+        }
+
+        .round-btn.active {
+            background-color: #ff3b30;
+            color: #ffffff;
+        }
+
+        .round-btn.flash-on {
+            background-color: #ffcc00;
+            color: #1c1c1e;
+        }
+
+        .round-btn svg {
+            width: 22px;
+            height: 22px;
+        }
+
+        /* Indikator status koneksi di bawah */
+        .status-text {
+            position: fixed;
+            bottom: max(20px, env(safe-area-inset-bottom));
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 13px;
+            color: rgba(255, 255, 255, 0.8);
+            text-align: center;
+            white-space: pre-line;
+            line-height: 1.4;
+            z-index: 10;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <!-- Tombol Mic (Tahan untuk bicara) & Flash (Senter) -->
+    <div class="top-right-buttons">
+        <button id="micBtn" class="round-btn" aria-label="Tahan untuk bicara">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                <line x1="12" y1="19" x2="12" y2="23"></line>
+                <line x1="8" y1="23" x2="16" y2="23"></line>
+            </svg>
+        </button>
+        <button id="flashBtn" class="round-btn" aria-label="Senter">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z"></path>
+                <line x1="6" y1="6" x2="18" y2="6"></line>
+                <line x1="12" y1="12" x2="12" y2="12"></line>
+            </svg>
+        </button>
+    </div>
+
+    <!-- Canvas 16:9 untuk menampilkan feed kamera + timestamp -->
+    <canvas id="cctvCanvas" width="1280" height="720"></canvas>
+
+    <!-- Status koneksi -->
+    <div id="statusText" class="status-text">Menghubungkan ke server...</div>
+
+    <!-- Elemen tersembunyi untuk menerima video & audio dari pengirim -->
+    <video id="remoteVideo" autoplay playsinline muted style="display:none;"></video>
+    <audio id="remoteAudio" autoplay playsinline></audio>
+
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <script>
+        const canvas = document.getElementById('cctvCanvas');
+        const ctx = canvas.getContext('2d');
+        const micBtn = document.getElementById('micBtn');
+        const flashBtn = document.getElementById('flashBtn');
+        const statusText = document.getElementById('statusText');
+        const remoteVideo = document.getElementById('remoteVideo');
+        const remoteAudio = document.getElementById('remoteAudio');
+
+        // ID tetap milik HP pengirim (CCTV) yang akan dipanggil oleh pemantau
+        const SENDER_ID = 'cctv-sender-9x2k';
+
+        let peer = null;
+        let currentCall = null;
+        let dataConn = null;
+        let localAudioStream = null;
+        let isRemotePlaying = false;
+        let isFlashOn = false;
+        let reconnectTimer = null;
+
+        function triggerHaptic(duration = 10) {
+            if (navigator.vibrate && navigator.userActivation?.hasBeenActive) {
+                navigator.vibrate(duration);
+            }
+        }
+
+        function setStatus(msg) {
+            statusText.textContent = msg;
+        }
+
+        function getFormattedTimestamp() {
+            const now = new Date();
+            const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+            const dayName = days[now.getDay()];
+            const dd = String(now.getDate()).padStart(2, '0');
+            const mm = String(now.getMonth() + 1).padStart(2, '0');
+            const yy = String(now.getFullYear()).slice(-2);
+            const hh = String(now.getHours()).padStart(2, '0');
+            const min = String(now.getMinutes()).padStart(2, '0');
+            const ss = String(now.getSeconds()).padStart(2, '0');
+            return `${dayName}, ${dd}/${mm}/${yy}  ${hh}.${min}.${ss}`;
+        }
+
+        function renderCanvas() {
+            const width = canvas.width;
+            const height = canvas.height;
+
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, width, height);
+
+            if (isRemotePlaying && remoteVideo.readyState >= 2) {
+                const vw = remoteVideo.videoWidth || width;
+                const vh = remoteVideo.videoHeight || height;
+                const needsRotate = vh > vw;
+                const effW = needsRotate ? vh : vw;
+                const effH = needsRotate ? vw : vh;
+                const videoRatio = effW / effH;
+                const canvasRatio = width / height;
+
+                let dw = width, dh = height, dx = 0, dy = 0;
+                if (videoRatio > canvasRatio) {
+                    dw = height * videoRatio;
+                    dx = (width - dw) / 2;
+                } else {
+                    dh = width / videoRatio;
+                    dy = (height - dh) / 2;
+                }
+
+                if (needsRotate) {
+                    ctx.save();
+                    ctx.translate(width / 2, height / 2);
+                    ctx.rotate(-Math.PI / 2);
+                    ctx.drawImage(remoteVideo, -dh / 2, -dw / 2, dh, dw);
+                    ctx.restore();
+                } else {
+                    ctx.drawImage(remoteVideo, dx, dy, dw, dh);
+                }
+            }
+
+            const ts = getFormattedTimestamp();
+            ctx.font = '600 28px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.textBaseline = 'top';
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+            ctx.fillText(ts, 26, 22);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(ts, 24, 20);
+
+            requestAnimationFrame(renderCanvas);
+        }
+
+        async function checkConnectionType(pc) {
+            if (!pc) return;
+            try {
+                const stats = await pc.getStats();
+                let activePair = null;
+                stats.forEach((report) => {
+                    if (report.type === 'candidate-pair' && (report.selected || report.nominated) && report.state === 'succeeded') {
+                        activePair = report;
+                    }
+                });
+                if (!activePair) {
+                    stats.forEach((report) => {
+                        if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+                            activePair = report;
+                        }
+                    });
+                }
+                if (activePair) {
+                    const localCand = stats.get(activePair.localCandidateId);
+                    const remoteCand = stats.get(activePair.remoteCandidateId);
+                    const cType = remoteCand?.candidateType || localCand?.candidateType || 'unknown';
+                    const proto = (remoteCand?.protocol || localCand?.protocol || '').toUpperCase();
+                    const ip = remoteCand?.address || remoteCand?.ip || '';
+                    let label = cType;
+                    if (cType === 'host') label = 'LOKAL (host)';
+                    else if (cType === 'srflx' || cType === 'prflx') label = 'DIRECT P2P (srflx)';
+                    else if (cType === 'relay') label = 'RELAY (TURN)';
+                    setStatus(`Jalur: ${label} ${proto}\n${ip}`.trim());
+                }
+            } catch (e) {
+                console.warn('Gagal cek jalur:', e);
+            }
+        }
+
+        function scheduleReconnect(delay = 3000) {
+            if (reconnectTimer) return;
+            isRemotePlaying = false;
+            setStatus('Pengirim belum terhubung, mencoba lagi...');
+            reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                callSender();
+            }, delay);
+        }
+
+        async function callSender() {
+            if (!peer || peer.destroyed || peer.disconnected) return;
+            setStatus('Memanggil kamera pengirim...');
+
+            if (dataConn) {
+                dataConn.close();
+                dataConn = null;
+            }
+            if (currentCall) {
+                currentCall.close();
+                currentCall = null;
+            }
+
+            // Buka jalur data untuk kontrol flash
+            dataConn = peer.connect(SENDER_ID);
+            dataConn.on('close', () => {
+                dataConn = null;
+            });
+
+            // Siapkan mic pemantau (mute sampai tombol mic ditahan)
+            try {
+                if (!localAudioStream) {
+                    localAudioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                }
+                localAudioStream.getAudioTracks().forEach(t => t.enabled = false);
+            } catch (err) {
+                console.warn('Izin mic pemantau ditolak:', err);
+            }
+
+            currentCall = peer.call(SENDER_ID, localAudioStream || undefined);
+            if (!currentCall) {
+                scheduleReconnect(3000);
+                return;
+            }
+
+            currentCall.on('stream', (remoteStream) => {
+                if (reconnectTimer) {
+                    clearTimeout(reconnectTimer);
+                    reconnectTimer = null;
+                }
+                remoteVideo.srcObject = remoteStream;
+                remoteAudio.srcObject = remoteStream;
+                remoteVideo.play().catch(() => {});
+                remoteAudio.play().catch(() => {});
+                isRemotePlaying = true;
+                setStatus('Terhubung, cek jalur...');
+                setTimeout(() => checkConnectionType(currentCall?.peerConnection), 1000);
+            });
+
+            currentCall.on('close', () => {
+                isRemotePlaying = false;
+                remoteVideo.srcObject = null;
+                remoteAudio.srcObject = null;
+                isFlashOn = false;
+                flashBtn.classList.remove('flash-on');
+                scheduleReconnect(3000);
+            });
+
+            currentCall.on('error', () => {
+                scheduleReconnect(3000);
+            });
+        }
+
+        function initPeer() {
+            peer = new Peer({
+                config: {
+                    iceServers: [
+                        { urls: 'stun:stun.l.google.com:19302' },
+                        { urls: 'stun:stun1.l.google.com:19302' }
+                    ]
+                }
+            });
+
+            peer.on('open', () => {
+                callSender();
+            });
+
+            peer.on('disconnected', () => {
+                setStatus('Jaringan terputus, menyambung ulang...');
+                setTimeout(() => {
+                    if (peer && !peer.destroyed) peer.reconnect();
+                }, 2000);
+            });
+
+            peer.on('error', (err) => {
+                console.error('Peer error:', err);
+                if (err.type === 'peer-unavailable' || err.type === 'network' || err.type === 'server-error') {
+                    scheduleReconnect(3000);
+                } else {
+                    setStatus('Error: ' + (err.type || 'gagal koneksi'));
+                }
+            });
+        }
+
+        function setMicActive(active) {
+            if (localAudioStream) {
+                localAudioStream.getAudioTracks().forEach(t => t.enabled = active);
+            }
+            if (active) {
+                micBtn.classList.add('active');
+                triggerHaptic(15);
+            } else {
+                micBtn.classList.remove('active');
+            }
+        }
+
+        micBtn.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            remoteAudio.play().catch(() => {});
+            setMicActive(true);
+        });
+        window.addEventListener('pointerup', () => setMicActive(false));
+        window.addEventListener('pointercancel', () => setMicActive(false));
+
+        flashBtn.addEventListener('click', () => {
+            triggerHaptic(15);
+            remoteAudio.play().catch(() => {});
+            isFlashOn = !isFlashOn;
+            flashBtn.classList.toggle('flash-on', isFlashOn);
+            if (dataConn && dataConn.open) {
+                dataConn.send({ type: 'flash', value: isFlashOn });
+            }
+        });
+
+        document.addEventListener('touchmove', (e) => {
+            if (e.touches.length > 1) e.preventDefault();
+        }, { passive: false });
+        document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+        let lastTouchEnd = 0;
+        document.addEventListener('touchend', (e) => {
+            const now = Date.now();
+            if (now - lastTouchEnd <= 300) e.preventDefault();
+            lastTouchEnd = now;
+        }, { passive: false });
+
+        renderCanvas();
+        initPeer();
+    </script>
+</body>
+</html>

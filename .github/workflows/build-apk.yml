@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build WebView APK (arm64)
 
 on:
   workflow_dispatch:
@@ -36,14 +36,17 @@ jobs:
           fi
           echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
 
+      - name: Clean Leftover Compose Sources
+        run: rm -rf app/src/main/kotlin/com/example/app
+
       - name: Build Release APK (arm64)
         run: gradle assembleRelease --build-cache --no-daemon
 
       - name: Upload APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Release APK #${{ github.run_number }}
+          tag_name: web-build-${{ github.run_number }}
+          name: Web Release APK #${{ github.run_number }}
           make_latest: true
           files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true

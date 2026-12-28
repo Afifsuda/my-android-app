@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, viewport-fit=cover, user-scalable=no">
+    <title>Pengirim CCTV</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html, body {
+            background-color: #000000;
+            width: 100%;
+            height: 100%;
+            min-height: 100vh;
+            min-height: 100dvh;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            overflow: hidden;
+            touch-action: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .start-btn {
+            width: 84px;
+            height: 84px;
+            border-radius: 50%;
+            border: none;
+            background-color: #ffffff;
+            color: #1c1c1e;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            box-shadow: 0 4px 20px rgba(255, 255, 255, 0.15);
+            transition: transform 0.15s ease, background-color 0.2s ease, color 0.2s ease;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .start-btn:active {
+            transform: scale(0.92);
+        }
+
+        .start-btn.active {
+            background-color: #ff3b30;
+            color: #ffffff;
+            box-shadow: 0 4px 24px rgba(255, 59, 48, 0.45);
+        }
+
+        .start-btn svg {
+            width: 34px;
+            height: 34px;
+        }
+
+        .status-text {
+            position: fixed;
+            bottom: max(24px, env(safe-area-inset-bottom));
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 13px;
+            color: rgba(255, 255, 255, 0.75);
+            text-align: center;
+            white-space: nowrap;
+        }
+    </style>
+</head>
+<body>
+    <button id="startCallBtn" class="start-btn" aria-label="Status Kamera">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="23 7 16 12 23 17 23 7"></polygon>
+            <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+        </svg>
+    </button>
+
+    <div id="statusText" class="status-text">Menghubungkan ke server...</div>
+
+    <audio id="remoteAudio" autoplay playsinline></audio>
+
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <script>
+        const startCallBtn = document.getElementById('startCallBtn');
+        const remoteAudio = document.getElementById('remoteAudio');
+        const statusText = document.getElementById('statusText');
+
+        // ID tetap agar pemantau bisa langsung memanggil kapan saja
+        const SENDER_ID = 'cctv-sender-9x2k';
+
+        let peer = null;
+        let currentCall = null;
+        let dataConn = null;
+        let localStream = null;
+        let isStandby = true;
+
+        function setStatus(msg) {
+            statusText.textContent = msg;
+        }
+
+        async function setFlashlight(on) {
+            if (!localStream) return;
+            const track = localStream.getVideoTracks()[0];
+            if (!track || typeof track.getCapabilities !== 'function') return;
+            try {
+                const caps = track.getCapabilities();
+                if (caps.torch) {
+                    await track.applyConstraints({ advanced: [{ torch: Boolean(on) }] });
+                }
+            } catch (err) {
+                console.warn('Torch tidak didukung:', err);
+            }
+        }
+
+        async function ensureCamera() {
+            if (localStream) return localStream;
+            localStream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+                audio: true
+            });
+            return localStream;
+        }
+
+        function stopCamera() {
+            if (localStream) {
+                localStream.getTracks().forEach(t => t.stop());
+                localStream = null;
+            }
+        }
+
+        function initPeer() {
+            if (peer && !peer.destroyed) return;
+            setStatus('Standby menunggu pemantau...');
+
+            peer = new Peer(SENDER_ID, {
+                config: {
+                    iceServers: [
+                        { urls: 'stun:stun.l.google.com:19302' },
+                        { urls: 'stun:stun1.l.google.com:19302' }
+                    ]
+                }
+            });
+
+            peer.on('open', () => {
+                setStatus('Standby (menunggu pemantau aktif)');
+            });
+
+            // Terima jalur data untuk kontrol flash
+            peer.on('connection', (conn) => {
+                dataConn = conn;
+                dataConn.on('data', (msg) => {
+                    if (msg && msg.type === 'flash') {
+                        setFlashlight(msg.value);
+                    }
+                });
+                dataConn.on('close', () => {
+                    dataConn = null;
+                });
+            });
+
+            // Otomatis nyalakan kamera & tombol merah saat pemantau memanggil
+            peer.on('call', async (call) => {
+                currentCall = call;
+                startCallBtn.classList.add('active');
+                setStatus('Pemantau terhubung (Live)');
+
+                try {
+                    const stream = await ensureCamera();
+                    call.answer(stream);
+                } catch (err) {
+                    console.error('Gagal akses kamera/mic:', err);
+                    setStatus('Gagal akses kamera/mic');
+                    return;
+                }
+
+                call.on('stream', (remoteStream) => {
+                    remoteAudio.srcObject = remoteStream;
+                    remoteAudio.play().catch(() => {});
+                });
+
+                call.on('close', () => {
+                    startCallBtn.classList.remove('active');
+                    stopCamera();
+                    setStatus('Standby (menunggu pemantau aktif)');
+                });
+            });
+
+            peer.on('disconnected', () => {
+                setStatus('Terputus, menyambung ulang...');
+                setTimeout(() => {
+                    if (peer && !peer.destroyed) peer.reconnect();
+                }, 2000);
+            });
+
+            peer.on('error', (err) => {
+                console.error('Peer error:', err);
+                setStatus('Error: ' + (err.type || 'gagal koneksi'));
+                if (err.type === 'network' || err.type === 'server-error') {
+                    setTimeout(() => {
+                        if (peer && !peer.destroyed) peer.reconnect();
+                    }, 3000);
+                }
+            });
+        }
+
+        // Klik tombol hanya untuk buka blokir audio atau restart standby jika perlu
+        startCallBtn.addEventListener('click', () => {
+            remoteAudio.play().catch(() => {});
+            if (!peer || peer.destroyed) {
+                initPeer();
+            }
+        });
+
+        window.addEventListener('load', () => {
+            initPeer();
+        });
+    </script>
+</body>
+</html>
