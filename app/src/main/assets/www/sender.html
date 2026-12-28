@@ -165,7 +165,6 @@
         let currentCall = null;
         let dataConn = null;
         let localStream = null;
-        let isStandby = true;
 
         function setStatus(msg) {
             statusText.textContent = msg;
@@ -187,10 +186,25 @@
 
         async function ensureCamera() {
             if (localStream) return localStream;
-            localStream = await navigator.mediaDevices.getUserMedia({
-                video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-                audio: true
-            });
+            const videoConstraints = {
+                facingMode: { ideal: 'environment' },
+                width: { ideal: 1280 },
+                height: { ideal: 720 }
+            };
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: videoConstraints,
+                    audio: true
+                });
+                console.log('Kamera + Mic pengirim aktif');
+            } catch (err) {
+                console.warn('Mic pengirim gagal, fallback video saja:', err);
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: videoConstraints,
+                    audio: false
+                });
+                console.log('Kamera pengirim aktif (tanpa mic)');
+            }
             return localStream;
         }
 
@@ -214,7 +228,8 @@
                 }
             });
 
-            peer.on('open', () => {
+            peer.on('open', (id) => {
+                console.log('Pengirim open, ID:', id);
                 setStatus('Standby (menunggu pemantau aktif)');
             });
 
@@ -233,6 +248,7 @@
 
             // Otomatis nyalakan kamera & tombol merah saat pemantau memanggil
             peer.on('call', async (call) => {
+                console.log('Panggilan masuk dari pemantau!');
                 currentCall = call;
                 startCallBtn.classList.add('active');
                 setStatus('Pemantau terhubung (Live)');
@@ -241,8 +257,8 @@
                     const stream = await ensureCamera();
                     call.answer(stream);
                 } catch (err) {
-                    console.error('Gagal akses kamera/mic:', err);
-                    setStatus('Gagal akses kamera/mic');
+                    console.error('Gagal akses kamera:', err);
+                    setStatus('Gagal akses kamera');
                     return;
                 }
 
