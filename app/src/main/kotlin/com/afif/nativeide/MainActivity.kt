@@ -705,14 +705,14 @@ class MainActivity : Activity(), LifecycleOwner {
         })
 
         val listScroll = MaxHeightScrollView(this, dp(240)).apply {
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
         }
         openProjectList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(2), dp(8), dp(2), dp(8))
+            setPadding(dp(4), dp(8), dp(4), dp(8))
         }
         listScroll.addView(openProjectList)
         stepOpenView.addView(listScroll, LinearLayout.LayoutParams(
@@ -1084,18 +1084,23 @@ class MainActivity : Activity(), LifecycleOwner {
             v.animate().cancel()
             if (v === target) {
                 v.alpha = 0f
-                v.translationY = dp(10).toFloat()
+                v.translationY = 0f
+                v.scaleX = 0.97f
+                v.scaleY = 0.97f
                 v.visibility = View.VISIBLE
                 v.animate()
                     .alpha(1f)
-                    .translationY(0f)
-                    .setDuration(210L)
-                    .setInterpolator(android.view.animation.DecelerateInterpolator())
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(180L)
+                    .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
                     .start()
             } else {
                 v.visibility = View.GONE
                 v.alpha = 1f
                 v.translationY = 0f
+                v.scaleX = 1f
+                v.scaleY = 1f
             }
         }
 
