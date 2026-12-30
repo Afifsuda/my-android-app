@@ -696,25 +696,29 @@ class MainActivity : Activity(), LifecycleOwner {
         stepOpenView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
         }
 
         stepOpenView.addView(buildStepHeader("Projek Terbaru", "Belum lama ini disimpan") {
             showStartMenuStep("home")
         })
 
-        val listScroll = MaxHeightScrollView(this, dp(240)).apply {
+        val listScroll = MaxHeightScrollView(this, dp(264)).apply {
+            isVerticalScrollBarEnabled = false
             clipChildren = true
             clipToPadding = true
         }
         openProjectList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             setPadding(dp(4), dp(8), dp(4), dp(8))
         }
-        listScroll.addView(openProjectList)
+        listScroll.addView(openProjectList, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
         stepOpenView.addView(listScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1288,9 +1292,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = roundedBox(bgCard(), borderColor(), 12, 1)
-                elevation = dp(3).toFloat()
-                clipChildren = false
-                clipToPadding = false
+                elevation = dp(2).toFloat()
                 setPadding(dp(10), dp(8), dp(10), dp(8))
             }
 
@@ -1376,7 +1378,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ))
-            openProjectList.addView(row, lpMatchWrap(0, 0, 0, 6))
+            openProjectList.addView(row, lpMatchWrap(2, 0, 2, 8))
         }
     }
 
