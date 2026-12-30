@@ -179,6 +179,12 @@ class MainActivity : Activity(), LifecycleOwner {
     private var pendingWebPermRequest: android.webkit.PermissionRequest? = null
     private var logToWebConsole: ((String, String, String) -> Unit)? = null
     private lateinit var webPreviewDragBtn: FrameLayout
+    private lateinit var geminiOverlay: FrameLayout
+    private lateinit var geminiCard: LinearLayout
+    private lateinit var geminiWebView: WebView
+    private lateinit var geminiUrlInput: EditText
+    private var geminiLoadedOnce = false
+    private val geminiDefaultUrl = "https://gemini.google.com"
     private val webPreviewAutoHideRunnable = Runnable {
         if (::webPreviewBackBtn.isInitialized && webPreviewBackBtn.visibility == View.VISIBLE) {
             webPreviewBackBtn.animate().alpha(0f).setDuration(220L).withEndAction {
@@ -1753,8 +1759,19 @@ class MainActivity : Activity(), LifecycleOwner {
             runGithubBuild()
         })
         val closeBtnView = toolbarIconBtn(R.drawable.tb_close, iconActive) { closeTab(activePath) }
-        (closeBtnView.layoutParams as LinearLayout.LayoutParams).marginEnd = 0
         toolbar.addView(closeBtnView)
+        val geminiBtnWrap = FrameLayout(this).apply {
+            contentDescription = "Gemini Overlay"
+            setOnClickListener { toggleGeminiOverlay() }
+            addView(
+                VectorIconView(this@MainActivity, "sparkle", accentIndigoText()),
+                FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply {
+                marginEnd = 0
+            }
+        }
+        toolbar.addView(geminiBtnWrap)
         toolbarScroll.addView(toolbar)
 
         editorScreen.addView(toolbarScroll, FrameLayout.LayoutParams(
@@ -1769,6 +1786,7 @@ class MainActivity : Activity(), LifecycleOwner {
 
         buildBuildPanelAndGhModal()
         buildWebPreviewModal()
+        buildGeminiOverlay()
 
         rootFrame.addView(editorScreen, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -5546,6 +5564,228 @@ class MainActivity : Activity(), LifecycleOwner {
         webPreviewView.loadDataWithBaseURL("https://preview.local/", html, "text/html", "UTF-8", null)
     }
 
+    private fun buildGeminiOverlay() {
+        geminiOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#550F172A"))
+            elevation = dp(22).toFloat()
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { closeGeminiOverlay() }
+        }
+
+        val dm = resources.displayMetrics
+        val cardWidth = (dm.widthPixels - dp(28)).coerceAtLeast(dp(260))
+        val cardHeight = (dm.heightPixels * 0.74f).toInt().coerceAtLeast(dp(320))
+
+        geminiCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(bgCard(), borderColor(), 18, 1)
+            elevation = dp(24).toFloat()
+            clipChildren = true
+            clipToPadding = true
+            isClickable = true
+            setOnClickListener { /* consume tap inside overlay card */ }
+        }
+
+        // Compact overlay header: Back | URL Input | Reload | Close
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(if (isDark) Color.parseColor("#22272E") else Color.parseColor("#F8FAFC"))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+
+        fun makeHeaderBtn(kind: String, tint: Int, desc: String, onClick: () -> Unit): FrameLayout {
+            return FrameLayout(this).apply {
+                contentDescription = desc
+                setOnClickListener { onClick() }
+                addView(
+                    VectorIconView(this@MainActivity, kind, tint),
+                    FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+                )
+            }
+        }
+
+        val iconTint = textBody()
+        val backBtn = makeHeaderBtn("back", iconTint, "Kembali") {
+            if (::geminiWebView.isInitialized && geminiWebView.canGoBack()) {
+                geminiWebView.goBack()
+            }
+        }
+
+        geminiUrlInput = EditText(this).apply {
+            setText(geminiDefaultUrl)
+            hint = "https://gemini.google.com"
+            textSize = 11.5f
+            typeface = monoFont
+            setTextColor(textPrimary())
+            setHintTextColor(textMuted())
+            background = roundedBox(bgBase(), borderColor(), 999, 1)
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_GO
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            includeFontPadding = false
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                    var targetUrl = text.toString().trim()
+                    if (targetUrl.isNotEmpty() && !targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
+                        targetUrl = "https://$targetUrl"
+                    }
+                    if (targetUrl.isNotEmpty() && ::geminiWebView.isInitialized) {
+                        geminiWebView.loadUrl(targetUrl)
+                    }
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(windowToken, 0)
+                    clearFocus()
+                    true
+                } else false
+            }
+        }
+
+        val reloadBtn = makeHeaderBtn("refresh", iconTint, "Muat Ulang") {
+            if (::geminiWebView.isInitialized) geminiWebView.reload()
+        }
+
+        val closeTv = TextView(this).apply {
+            text = "×"
+            textSize = 19f
+            gravity = Gravity.CENTER
+            setTextColor(textSub())
+            contentDescription = "Tutup Overlay"
+            setOnClickListener { closeGeminiOverlay() }
+        }
+
+        header.addView(backBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
+        header.addView(geminiUrlInput, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+            marginStart = dp(4)
+            marginEnd = dp(4)
+        })
+        header.addView(reloadBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
+        header.addView(closeTv, LinearLayout.LayoutParams(dp(30), dp(30)))
+
+        val divider = View(this).apply {
+            setBackgroundColor(borderColor())
+        }
+
+        geminiWebView = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            settings.setSupportMultipleWindows(false)
+            try {
+                android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            } catch (_: Exception) {}
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
+                    val u = request?.url?.toString() ?: return false
+                    return if (u.startsWith("http://") || u.startsWith("https://")) {
+                        false
+                    } else {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+                        } catch (_: Exception) {}
+                        true
+                    }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (!url.isNullOrBlank() && ::geminiUrlInput.isInitialized && !geminiUrlInput.hasFocus()) {
+                        geminiUrlInput.setText(url)
+                    }
+                }
+            }
+            webChromeClient = WebChromeClient()
+        }
+
+        geminiCard.addView(header, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        geminiCard.addView(divider, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(1)
+        ))
+        geminiCard.addView(geminiWebView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        geminiCard.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(18).toFloat())
+            }
+        }
+        geminiCard.clipToOutline = true
+
+        geminiOverlay.addView(
+            geminiCard,
+            FrameLayout.LayoutParams(cardWidth, cardHeight, Gravity.CENTER)
+        )
+        editorScreen.addView(
+            geminiOverlay,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    private fun openGeminiOverlay() {
+        if (!::geminiOverlay.isInitialized) buildGeminiOverlay()
+        if (!geminiLoadedOnce) {
+            geminiLoadedOnce = true
+            geminiWebView.loadUrl(geminiDefaultUrl)
+        }
+        geminiOverlay.visibility = View.VISIBLE
+        geminiOverlay.bringToFront()
+        geminiCard.animate().cancel()
+        geminiCard.alpha = 0f
+        geminiCard.scaleX = 0.97f
+        geminiCard.scaleY = 0.97f
+        geminiCard.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(180L)
+            .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
+            .start()
+    }
+
+    private fun closeGeminiOverlay() {
+        if (!::geminiOverlay.isInitialized || geminiOverlay.visibility != View.VISIBLE) return
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        if (::geminiUrlInput.isInitialized) imm?.hideSoftInputFromWindow(geminiUrlInput.windowToken, 0)
+        geminiCard.animate().cancel()
+        geminiCard.animate()
+            .alpha(0f)
+            .scaleX(0.97f)
+            .scaleY(0.97f)
+            .setDuration(140L)
+            .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
+            .withEndAction {
+                geminiOverlay.visibility = View.GONE
+                geminiCard.alpha = 1f
+                geminiCard.scaleX = 1f
+                geminiCard.scaleY = 1f
+            }
+            .start()
+    }
+
+    private fun toggleGeminiOverlay() {
+        if (::geminiOverlay.isInitialized && geminiOverlay.visibility == View.VISIBLE) {
+            closeGeminiOverlay()
+        } else {
+            openGeminiOverlay()
+        }
+    }
+
     private fun openWebLivePreview() {
         if (!::webPreviewModal.isInitialized) buildWebPreviewModal()
         renderWebPreviewContent()
@@ -5662,6 +5902,23 @@ class VectorIconView(context: Context, private val kind: String, color: Int) : V
             "plus" -> {
                 canvas.drawLine(w * 0.5f, h * 0.18f, w * 0.5f, h * 0.82f, paint)
                 canvas.drawLine(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, paint)
+            }
+            "sparkle" -> {
+                val oldStyle = paint.style
+                paint.style = Paint.Style.FILL
+                val cx = w * 0.5f
+                val cy = h * 0.5f
+                val outer = w * 0.44f
+                val inner = w * 0.13f
+                val p = Path()
+                p.moveTo(cx, cy - outer)
+                p.quadTo(cx + inner, cy - inner, cx + outer, cy)
+                p.quadTo(cx + inner, cy + inner, cx, cy + outer)
+                p.quadTo(cx - inner, cy + inner, cx - outer, cy)
+                p.quadTo(cx - inner, cy - inner, cx, cy - outer)
+                p.close()
+                canvas.drawPath(p, paint)
+                paint.style = oldStyle
             }
             "back" -> {
                 canvas.drawLine(w * 0.82f, h * 0.5f, w * 0.2f, h * 0.5f, paint)
