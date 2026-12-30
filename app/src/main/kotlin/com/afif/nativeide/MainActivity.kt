@@ -3432,7 +3432,7 @@ class MainActivity : Activity(), LifecycleOwner {
 
     private fun matchesMcpConsoleLevel(line: String, level: String): Boolean {
         if (level == "all") return true
-        val m = Regex("^\s*(?:\[x\d+\]\s*)?\[([a-zA-Z]+)\]").find(line)
+        val m = Regex("^\\s*(?:\\[x\\d+\\]\\s*)?\\[([a-zA-Z]+)\\]").find(line)
             ?: return level == "log"
         val tag = m.groupValues[1].lowercase()
         return when (level) {
