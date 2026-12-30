@@ -5675,7 +5675,12 @@ class MainActivity : Activity(), LifecycleOwner {
             settings.databaseEnabled = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            settings.textZoom = 100
             settings.setSupportMultipleWindows(false)
+            setInitialScale(80)
             try {
                 android.webkit.CookieManager.getInstance().setAcceptCookie(true)
                 android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -5693,11 +5698,17 @@ class MainActivity : Activity(), LifecycleOwner {
                     }
                 }
 
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    super.onPageCommitVisible(view, url)
+                    injectGeminiOverlayTweaks(view, url)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (!url.isNullOrBlank() && ::geminiUrlInput.isInitialized && !geminiUrlInput.hasFocus()) {
                         geminiUrlInput.setText(url)
                     }
+                    injectGeminiOverlayTweaks(view, url)
                 }
             }
             webChromeClient = WebChromeClient()
@@ -5735,6 +5746,66 @@ class MainActivity : Activity(), LifecycleOwner {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+    }
+
+    private fun injectGeminiOverlayTweaks(view: WebView?, url: String?) {
+        val wv = view ?: return
+        val isGemini = url?.contains("gemini.google.com", ignoreCase = true) == true
+        val script = if (isGemini) {
+            """
+            (function() {
+              try {
+                var vp = document.querySelector('meta[name="viewport"]');
+                if (!vp && document.head) {
+                  vp = document.createElement('meta');
+                  vp.name = 'viewport';
+                  document.head.appendChild(vp);
+                }
+                if (vp) {
+                  vp.setAttribute('content', 'width=device-width, initial-scale=0.8, minimum-scale=0.5, maximum-scale=2.0');
+                }
+                var hideRx = /^(download aplikasi|download app|dapatkan aplikasi|get app|buka di aplikasi|open in app)$/i;
+                function hidePromo() {
+                  var nodes = document.querySelectorAll('a, button, [role="button"], span, div');
+                  for (var i = 0; i < nodes.length; i++) {
+                    var el = nodes[i];
+                    if (el.children.length > 2) continue;
+                    var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (!t || t.length > 28) continue;
+                    if (hideRx.test(t)) {
+                      var target = el.closest('button, a, [role="button"]') || el;
+                      if (target && target.tagName !== 'BODY' && target.tagName !== 'HEADER') {
+                        target.style.setProperty('display', 'none', 'important');
+                      }
+                    }
+                  }
+                }
+                hidePromo();
+                if (!window.__geminiOverlayObserver && document.documentElement) {
+                  window.__geminiOverlayObserver = new MutationObserver(function() { hidePromo(); });
+                  window.__geminiOverlayObserver.observe(document.documentElement, { childList: true, subtree: true });
+                }
+              } catch (e) {}
+            })();
+            """.trimIndent()
+        } else {
+            """
+            (function() {
+              try {
+                var vp = document.querySelector('meta[name="viewport"]');
+                if (!vp && document.head) {
+                  vp = document.createElement('meta');
+                  vp.name = 'viewport';
+                  document.head.appendChild(vp);
+                }
+                if (vp) {
+                  vp.setAttribute('content', 'width=device-width, initial-scale=0.8, minimum-scale=0.5, maximum-scale=2.0');
+                }
+              } catch (e) {}
+            })();
+            """.trimIndent()
+        }
+        wv.evaluateJavascript(script, null)
     }
 
     private fun openGeminiOverlay() {
