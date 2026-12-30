@@ -127,6 +127,12 @@ class MainActivity : Activity(), LifecycleOwner {
     @Volatile private var mcpLastSyncSeq = 0L
     @Volatile private var mcpLastError = ""
     private val mcpWebConsoleLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val mcpShaderLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private data class McpSnapshotFile(val path: String, val content: String, val existed: Boolean)
+    private data class McpUndoSnapshot(val id: String, val label: String, val timestamp: String, val files: List<McpSnapshotFile>)
+    private val mcpUndoSnapshots = mutableListOf<McpUndoSnapshot>()
+    private var mcpSnapshotSeq = 0L
+    private val mcpMaxSnapshots = 10
     private lateinit var mcpUrlInput: EditText
     private lateinit var mcpTokenInput: EditText
     private lateinit var mcpDeviceNameInput: EditText
@@ -177,6 +183,11 @@ class MainActivity : Activity(), LifecycleOwner {
     private lateinit var webPreviewBackBtn: FrameLayout
     private lateinit var webPreviewReloadBtn: FrameLayout
     private var pendingWebPermRequest: android.webkit.PermissionRequest? = null
+    private var pendingWebFileCallback: android.webkit.ValueCallback<Array<Uri>>? = null
+    private val REQ_WEB_FILE_CHOOSER = 4105
+    private val REQ_WEB_GEO_PERM = 4106
+    private var pendingGeoOrigin: String? = null
+    private var pendingGeoCallback: android.webkit.GeolocationPermissions.Callback? = null
     private var logToWebConsole: ((String, String, String) -> Unit)? = null
     private lateinit var webPreviewDragBtn: FrameLayout
     private lateinit var geminiOverlay: FrameLayout
@@ -426,6 +437,15 @@ class MainActivity : Activity(), LifecycleOwner {
                 }
                 if (allowed.isNotEmpty()) req.grant(allowed.toTypedArray()) else req.deny()
             }
+        } else if (requestCode == REQ_WEB_GEO_PERM) {
+            val cb = pendingGeoCallback
+            val orig = pendingGeoOrigin
+            pendingGeoCallback = null
+            pendingGeoOrigin = null
+            if (cb != null && orig != null) {
+                val granted = grantResults.any { it == PackageManager.PERMISSION_GRANTED }
+                cb.invoke(orig, granted, false)
+            }
         }
     }
 
@@ -437,6 +457,24 @@ class MainActivity : Activity(), LifecycleOwner {
         }
         if (requestCode == 4104) {
             handleSafFolderResult(resultCode, data, if (this::webPreviewView.isInitialized) webPreviewView else null)
+            return
+        }
+        if (requestCode == REQ_WEB_FILE_CHOOSER) {
+            val cb = pendingWebFileCallback
+            pendingWebFileCallback = null
+            if (cb != null) {
+                val results: Array<Uri>? = if (resultCode == RESULT_OK && data != null) {
+                    val clip = data.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                    } else if (data.data != null) {
+                        arrayOf(data.data!!)
+                    } else {
+                        android.webkit.WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+                    }
+                } else null
+                cb.onReceiveValue(results)
+            }
             return
         }
         if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK) {
@@ -3288,6 +3326,123 @@ class MainActivity : Activity(), LifecycleOwner {
         }
     }
 
+    private fun isoNowUtc(): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+        sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return sdf.format(java.util.Date())
+    }
+
+    private fun saveMcpSnapshot(label: String, paths: List<String>): String {
+        val existingSet = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }.toSet()
+        val uniquePaths = paths.map { it.trim().trimStart('/') }.filter { it.isNotEmpty() && !it.contains("..") }.distinct()
+        val files = uniquePaths.map { p ->
+            val existed = existingSet.contains(p)
+            val content = if (existed) NativeCore.nativeReadFile(p) else ""
+            McpSnapshotFile(p, content, existed)
+        }
+        return synchronized(mcpUndoSnapshots) {
+            mcpSnapshotSeq++
+            val snapId = "snap-${System.currentTimeMillis()}-$mcpSnapshotSeq"
+            mcpUndoSnapshots.add(McpUndoSnapshot(snapId, label, isoNowUtc(), files))
+            while (mcpUndoSnapshots.size > mcpMaxSnapshots) {
+                mcpUndoSnapshots.removeAt(0)
+            }
+            snapId
+        }
+    }
+
+    private fun applyMcpEditorUiRefresh(paths: List<String>) {
+        uiHandler.post {
+            for (p in paths) {
+                dirtyPaths.remove(p)
+                if (activePath == p && ::codeEditor.isInitialized) {
+                    val refreshed = NativeCore.nativeReadFile(p)
+                    suppressWatcher = true
+                    codeEditor.setText(refreshed)
+                    suppressWatcher = false
+                    updateLineNumbers()
+                    scheduleSyntaxHighlight()
+                }
+            }
+            renderFileTree()
+            renderTabs()
+        }
+    }
+
+    private fun restoreMcpSnapshot(snap: McpUndoSnapshot): Pair<Boolean, String> {
+        val restoredPaths = mutableListOf<String>()
+        val deletedPaths = mutableListOf<String>()
+        for (f in snap.files) {
+            if (f.existed) {
+                NativeCore.nativeCreateFile(f.path)
+                val ok = NativeCore.nativeWriteFile(f.path, f.content)
+                if (!ok) return false to "Gagal memulihkan file: ${f.path}"
+                if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(f.path, f.content)
+                restoredPaths.add(f.path)
+            } else {
+                NativeCore.nativeDeleteFile(f.path)
+                if (activeTreeUriStr.isNotEmpty()) deletePathFromSaf(f.path)
+                deletedPaths.add(f.path)
+            }
+        }
+        persistAllFilesToSavedProject()
+        uiHandler.post {
+            for (p in deletedPaths) {
+                dirtyPaths.remove(p)
+                openTabs.remove(p)
+            }
+            for (p in restoredPaths) {
+                dirtyPaths.remove(p)
+                if (activePath == p && ::codeEditor.isInitialized) {
+                    val c = NativeCore.nativeReadFile(p)
+                    suppressWatcher = true
+                    codeEditor.setText(c)
+                    suppressWatcher = false
+                    updateLineNumbers()
+                    scheduleSyntaxHighlight()
+                }
+            }
+            if (deletedPaths.contains(activePath)) {
+                val fallback = NativeCore.nativeGetFileList().lines().firstOrNull { it.isNotBlank() }
+                if (fallback != null) openFile(fallback)
+            }
+            renderFileTree()
+            renderTabs()
+        }
+        val out = JSONObject()
+            .put("ok", true)
+            .put("snapshotId", snap.id)
+            .put("label", snap.label)
+            .put("restored", JSONArray(restoredPaths))
+            .put("deleted", JSONArray(deletedPaths))
+        return true to out.toString()
+    }
+
+    private fun deduplicateMcpLogLines(lines: List<String>): List<String> {
+        val counts = LinkedHashMap<String, Int>()
+        for (raw in lines) {
+            val line = raw.trimEnd()
+            if (line.isBlank()) continue
+            counts[line] = (counts[line] ?: 0) + 1
+        }
+        return counts.entries.map { (line, count) ->
+            if (count > 1) "[x$count] $line" else line
+        }
+    }
+
+    private fun matchesMcpConsoleLevel(line: String, level: String): Boolean {
+        if (level == "all") return true
+        val m = Regex("^\s*(?:\[x\d+\]\s*)?\[([a-zA-Z]+)\]").find(line)
+            ?: return level == "log"
+        val tag = m.groupValues[1].lowercase()
+        return when (level) {
+            "error" -> tag == "error" || tag == "err" || tag == "fatal"
+            "warn" -> tag == "warn" || tag == "warning"
+            "log" -> tag == "log" || tag == "info" || tag == "debug"
+            else -> true
+        }
+    }
+
     private fun executeMcpTool(name: String, args: JSONObject): Pair<Boolean, String> {
         return try {
             when (name) {
@@ -3450,6 +3605,7 @@ class MainActivity : Activity(), LifecycleOwner {
                         return false to "old_text cocok di $occurrences lokasi di $path. Tambahkan konteks baris lebih panjang atau set replace_all=true."
                     }
                     val updated = if (replaceAll) content.replace(oldText, newText) else content.replaceFirst(oldText, newText)
+                    val snapshotId = saveMcpSnapshot("edit_file: $path", listOf(path))
                     val ok = NativeCore.nativeWriteFile(path, updated)
                     if (!ok) return false to "Gagal menulis perubahan ke $path."
                     persistAllFilesToSavedProject()
@@ -3483,6 +3639,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     for (i in endLine downTo startLine) lines.removeAt(i - 1)
                     lines.addAll(startLine - 1, replacement)
                     val updated = lines.joinToString("\n")
+                    saveMcpSnapshot("replace_lines: $path", listOf(path))
                     val ok = NativeCore.nativeWriteFile(path, updated)
                     if (!ok) return false to "Gagal menulis ke $path."
                     persistAllFilesToSavedProject()
@@ -3511,6 +3668,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     val toAdd = contentToInsert.split('\n')
                     lines.addAll(pos, toAdd)
                     val updated = lines.joinToString("\n")
+                    saveMcpSnapshot("insert_lines: $path", listOf(path))
                     val ok = NativeCore.nativeWriteFile(path, updated)
                     if (!ok) return false to "Gagal menyisipkan baris ke $path."
                     persistAllFilesToSavedProject()
@@ -3532,15 +3690,168 @@ class MainActivity : Activity(), LifecycleOwner {
                 "get_web_console" -> {
                     val limit = args.optInt("limit", 100).coerceIn(1, 300)
                     val clear = args.optBoolean("clear", false)
-                    val snapshot = synchronized(mcpWebConsoleLogs) {
-                        val copy = mcpWebConsoleLogs.takeLast(limit).toList()
+                    val rawLevel = args.optString("level", "all").trim().lowercase()
+                    val level = if (rawLevel in listOf("all", "error", "warn", "log")) rawLevel else "all"
+                    val deduplicate = args.optBoolean("deduplicate", true)
+                    val allLogs = synchronized(mcpWebConsoleLogs) {
+                        val copy = mcpWebConsoleLogs.toList()
                         if (clear) mcpWebConsoleLogs.clear()
                         copy
                     }
-                    if (snapshot.isEmpty()) {
+                    if (allLogs.isEmpty()) {
                         true to "(console preview kosong — buka Live Preview dulu atau jalankan open_preview)"
                     } else {
-                        true to snapshot.joinToString("\n")
+                        val filtered = if (level == "all") allLogs else allLogs.filter { matchesMcpConsoleLevel(it, level) }
+                        val processed = if (deduplicate) deduplicateMcpLogLines(filtered) else filtered
+                        val finalLines = processed.takeLast(limit)
+                        if (finalLines.isEmpty()) {
+                            true to "(tidak ada log dengan level \"$level\")"
+                        } else {
+                            true to finalLines.joinToString("\n")
+                        }
+                    }
+                }
+                "get_shader_log" -> {
+                    val limit = args.optInt("limit", 100).coerceIn(1, 300)
+                    val deduplicate = args.optBoolean("deduplicate", true)
+                    val allLogs = synchronized(mcpShaderLogs) { mcpShaderLogs.toList() }
+                    if (allLogs.isEmpty()) {
+                        true to "(log shader kosong)"
+                    } else {
+                        val processed = (if (deduplicate) deduplicateMcpLogLines(allLogs) else allLogs).takeLast(limit)
+                        val lineRx1 = Regex("\\b\\d+:(\\d+)\\s*:")
+                        val lineRx2 = Regex("\\bline\\s+(\\d+)\\b", RegexOption.IGNORE_CASE)
+                        val fileRx = Regex("([\\w./-]+\\.(?:glsl|vert|frag|comp|wgsl|shader|kt|js))", RegexOption.IGNORE_CASE)
+                        val out = mutableListOf<String>()
+                        val fileCache = mutableMapOf<String, List<String>>()
+                        for (entry in processed) {
+                            out.add(entry)
+                            val errLine = lineRx1.find(entry)?.groupValues?.get(1)?.toIntOrNull()
+                                ?: lineRx2.find(entry)?.groupValues?.get(1)?.toIntOrNull()
+                                ?: 0
+                            val fp = fileRx.find(entry)?.groupValues?.get(1) ?: ""
+                            if (errLine > 0 && fp.isNotEmpty()) {
+                                val srcLines = fileCache.getOrPut(fp) { NativeCore.nativeReadFile(fp).split('\n') }
+                                if (errLine <= srcLines.size) {
+                                    val from = (errLine - 3).coerceAtLeast(1)
+                                    val to = (errLine + 3).coerceAtMost(srcLines.size)
+                                    out.add("  --- $fp (baris $from-$to) ---")
+                                    for (ln in from..to) {
+                                        val marker = if (ln == errLine) ">> " else "   "
+                                        out.add("$marker${ln.toString().padStart(4)} | ${srcLines[ln - 1]}")
+                                    }
+                                }
+                            }
+                        }
+                        true to out.joinToString("\n")
+                    }
+                }
+                "batch_edit" -> {
+                    val edits = args.optJSONArray("edits")
+                    if (edits == null || edits.length() == 0) {
+                        return false to JSONObject().put("ok", false).put("error", "Parameter edits wajib berupa array tidak kosong.").toString()
+                    }
+                    val existingSet = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }.toSet()
+                    val simulated = LinkedHashMap<String, String>()
+                    val touchedPaths = mutableListOf<String>()
+                    // Fase 1: Validasi semua edit sebelum menulis satu byte pun
+                    for (i in 0 until edits.length()) {
+                        val item = edits.optJSONObject(i)
+                            ?: return false to JSONObject().put("ok", false).put("index", i).put("path", "").put("error", "Item edits[$i] harus berupa objek.").toString()
+                        val path = item.optString("path", "").trim().trimStart('/')
+                        val oldText = item.optString("old_text", "")
+                        val newText = item.optString("new_text", "")
+                        val replaceAll = item.optBoolean("replace_all", false)
+                        if (path.isEmpty() || path.contains("..")) {
+                            return false to JSONObject().put("ok", false).put("index", i).put("path", path).put("error", "Path tidak valid.").toString()
+                        }
+                        if (oldText.isEmpty()) {
+                            return false to JSONObject().put("ok", false).put("index", i).put("path", path).put("error", "old_text wajib diisi.").toString()
+                        }
+                        if (!simulated.containsKey(path)) {
+                            if (!existingSet.contains(path)) {
+                                return false to JSONObject().put("ok", false).put("index", i).put("path", path).put("error", "File tidak ditemukan: $path").toString()
+                            }
+                            simulated[path] = NativeCore.nativeReadFile(path)
+                        }
+                        val current = simulated[path] ?: ""
+                        if (!current.contains(oldText)) {
+                            return false to JSONObject().put("ok", false).put("index", i).put("path", path).put("error", "old_text tidak ditemukan di $path.").toString()
+                        }
+                        var occ = 0
+                        var sIdx = 0
+                        while (true) {
+                            val found = current.indexOf(oldText, sIdx)
+                            if (found < 0) break
+                            occ++
+                            sIdx = found + oldText.length
+                        }
+                        if (occ > 1 && !replaceAll) {
+                            return false to JSONObject().put("ok", false).put("index", i).put("path", path).put("error", "old_text cocok di $occ lokasi di $path. Tambahkan konteks atau set replace_all=true.").toString()
+                        }
+                        simulated[path] = if (replaceAll) current.replace(oldText, newText) else current.replaceFirst(oldText, newText)
+                        if (!touchedPaths.contains(path)) touchedPaths.add(path)
+                    }
+                    // Fase 2: Simpan 1 snapshot grup sebelum menulis
+                    val snapshotId = saveMcpSnapshot("batch_edit: ${touchedPaths.size} file", touchedPaths)
+                    // Fase 3: Tulis semua perubahan
+                    for (p in touchedPaths) {
+                        val updated = simulated[p] ?: continue
+                        val ok = NativeCore.nativeWriteFile(p, updated)
+                        if (!ok) {
+                            return false to JSONObject().put("ok", false).put("path", p).put("error", "Gagal menulis ke $p").toString()
+                        }
+                        if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(p, updated)
+                    }
+                    persistAllFilesToSavedProject()
+                    applyMcpEditorUiRefresh(touchedPaths)
+                    val out = JSONObject()
+                        .put("ok", true)
+                        .put("modified", JSONArray(touchedPaths))
+                        .put("snapshotId", snapshotId)
+                    true to out.toString()
+                }
+                "list_snapshots" -> {
+                    val arr = JSONArray()
+                    synchronized(mcpUndoSnapshots) {
+                        for (i in mcpUndoSnapshots.size - 1 downTo 0) {
+                            val s = mcpUndoSnapshots[i]
+                            val filesArr = JSONArray()
+                            for (f in s.files) filesArr.put(f.path)
+                            arr.put(
+                                JSONObject()
+                                    .put("id", s.id)
+                                    .put("label", s.label)
+                                    .put("timestamp", s.timestamp)
+                                    .put("files", filesArr)
+                            )
+                        }
+                    }
+                    true to JSONObject().put("ok", true).put("snapshots", arr).toString()
+                }
+                "undo_last_edit" -> {
+                    val lastSnap = synchronized(mcpUndoSnapshots) {
+                        if (mcpUndoSnapshots.isEmpty()) null else mcpUndoSnapshots.removeAt(mcpUndoSnapshots.size - 1)
+                    }
+                    if (lastSnap == null) {
+                        false to JSONObject().put("ok", false).put("error", "Tidak ada snapshot untuk di-undo.").toString()
+                    } else {
+                        restoreMcpSnapshot(lastSnap)
+                    }
+                }
+                "restore_snapshot" -> {
+                    val snapId = args.optString("snapshotId", "").trim()
+                    if (snapId.isEmpty()) {
+                        return false to JSONObject().put("ok", false).put("error", "Parameter snapshotId wajib diisi.").toString()
+                    }
+                    val targetSnap = synchronized(mcpUndoSnapshots) {
+                        val idxSnap = mcpUndoSnapshots.indexOfFirst { it.id == snapId }
+                        if (idxSnap < 0) null else mcpUndoSnapshots[idxSnap]
+                    }
+                    if (targetSnap == null) {
+                        false to JSONObject().put("ok", false).put("error", "Snapshot tidak ditemukan: $snapId").toString()
+                    } else {
+                        restoreMcpSnapshot(targetSnap)
                     }
                 }
                 "open_preview" -> {
@@ -3602,6 +3913,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     val path = args.optString("path", "").trim().trimStart('/')
                     val content = args.optString("content", "")
                     if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    saveMcpSnapshot("write_file: $path", listOf(path))
                     NativeCore.nativeCreateFile(path)
                     val ok = NativeCore.nativeWriteFile(path, content)
                     if (!ok) return false to "Gagal menulis file: $path"
@@ -3640,6 +3952,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 "delete_file" -> {
                     val path = args.optString("path", "").trim().trimStart('/')
                     if (path.isEmpty() || path.contains("..")) return false to "Path tidak valid."
+                    saveMcpSnapshot("delete_file: $path", listOf(path))
                     val ok = NativeCore.nativeDeleteFile(path)
                     if (ok) {
                         if (activeTreeUriStr.isNotEmpty()) deletePathFromSaf(path)
@@ -4876,6 +5189,38 @@ class MainActivity : Activity(), LifecycleOwner {
         try { NativeCore.nativeStopServer() } catch (_: Throwable) {}
     }
 
+    private fun launchWebFileChooser(
+        filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+        fileChooserParams: android.webkit.WebChromeClient.FileChooserParams?
+    ): Boolean {
+        pendingWebFileCallback?.onReceiveValue(null)
+        pendingWebFileCallback = filePathCallback
+        return try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                val accepts = fileChooserParams?.acceptTypes
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() && it != "*/*" }
+                    ?: emptyList()
+                type = if (accepts.size == 1 && accepts[0].contains("/")) accepts[0] else "*/*"
+                if (accepts.size > 1) {
+                    val mimeList = accepts.filter { it.contains("/") }.toTypedArray()
+                    if (mimeList.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, mimeList)
+                }
+                if (fileChooserParams?.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+            }
+            startActivityForResult(Intent.createChooser(intent, "Pilih file / dokumen"), REQ_WEB_FILE_CHOOSER)
+            true
+        } catch (_: Exception) {
+            pendingWebFileCallback?.onReceiveValue(null)
+            pendingWebFileCallback = null
+            Toast.makeText(this, "Gagal membuka pemilih file.", Toast.LENGTH_SHORT).show()
+            false
+        }
+    }
+
     private fun buildWebPreviewModal() {
         webPreviewModal = FrameLayout(this).apply {
             setBackgroundColor(Color.WHITE)
@@ -4889,8 +5234,27 @@ class MainActivity : Activity(), LifecycleOwner {
         webPreviewView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.databaseEnabled = true
             settings.allowFileAccess = true
+            settings.allowContentAccess = true
+            settings.setGeolocationEnabled(true)
+            settings.javaScriptCanOpenWindowsAutomatically = true
             settings.mediaPlaybackRequiresUserGesture = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            try {
+                android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            } catch (_: Exception) {}
+            setDownloadListener { url, _, _, _, _ ->
+                if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (_: Exception) {
+                        Toast.makeText(this@MainActivity, "Tidak bisa membuka unduhan.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
@@ -5458,6 +5822,33 @@ class MainActivity : Activity(), LifecycleOwner {
                 }
             }
 
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                return launchWebFileChooser(filePathCallback, fileChooserParams)
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: android.webkit.GeolocationPermissions.Callback?
+            ) {
+                if (origin == null || callback == null) return
+                val fineOk = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                val coarseOk = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                if (fineOk || coarseOk) {
+                    callback.invoke(origin, true, false)
+                } else {
+                    pendingGeoOrigin = origin
+                    pendingGeoCallback = callback
+                    requestPermissions(
+                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                        REQ_WEB_GEO_PERM
+                    )
+                }
+            }
+
             override fun onConsoleMessage(cm: android.webkit.ConsoleMessage): Boolean {
                 val msg = cm.message() ?: ""
                 if (msg.startsWith("__IDE_NET__:")) {
@@ -5711,7 +6102,17 @@ class MainActivity : Activity(), LifecycleOwner {
                     injectGeminiOverlayTweaks(view, url)
                 }
             }
-            webChromeClient = WebChromeClient()
+            settings.allowFileAccess = true
+            settings.allowContentAccess = true
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    return launchWebFileChooser(filePathCallback, fileChooserParams)
+                }
+            }
         }
 
         geminiCard.addView(header, LinearLayout.LayoutParams(
