@@ -1,0 +1,48 @@
+name: Build Preview DEX
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch_hint:
+        description: "Optional branch hint"
+        required: false
+        default: "main"
+
+permissions:
+  contents: write
+
+jobs:
+  build-dex:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile Kotlin classes (no APK packaging)
+        run: gradle :app:compileReleaseKotlin --build-cache --no-daemon
+
+      - name: Convert compiled classes to preview.dex (d8)
+        run: |
+          D8=$(find "$ANDROID_HOME/build-tools" -name d8 | sort -V | tail -n 1)
+          echo "Using d8: $D8"
+          mkdir -p out_dex
+          find app/build/tmp/kotlin-classes/release -name "*.class" > classes.list
+          "$D8" --min-api 26 --output out_dex $(cat classes.list)
+          mv out_dex/classes.dex out_dex/preview.dex
+          ls -lh out_dex/preview.dex
+
+      - name: Publish preview.dex to release tag preview-dex-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete preview-dex-latest --yes --cleanup-tag || true
+          gh release create preview-dex-latest out_dex/preview.dex             --title "Preview DEX (Latest)"             --notes "Auto-generated preview.dex for KotlinRustIde InMemoryDexClassLoader"             --prerelease
