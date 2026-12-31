@@ -315,12 +315,14 @@ class MainActivity : Activity(), LifecycleOwner {
                 persistAllFilesToSavedProject()
             }
         } catch (_: Exception) {}
+        try { android.webkit.CookieManager.getInstance().flush() } catch (_: Exception) {}
         mcpAppInForeground = false
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         super.onPause()
     }
 
     override fun onStop() {
+        try { android.webkit.CookieManager.getInstance().flush() } catch (_: Exception) {}
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         super.onStop()
     }
@@ -6099,9 +6101,11 @@ class MainActivity : Activity(), LifecycleOwner {
                     if (!url.isNullOrBlank() && ::geminiUrlInput.isInitialized && !geminiUrlInput.hasFocus()) {
                         geminiUrlInput.setText(url)
                     }
+                    try { android.webkit.CookieManager.getInstance().flush() } catch (_: Exception) {}
                     injectGeminiOverlayTweaks(view, url)
                 }
             }
+            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             settings.allowFileAccess = true
             settings.allowContentAccess = true
             webChromeClient = object : WebChromeClient() {
@@ -6232,6 +6236,7 @@ class MainActivity : Activity(), LifecycleOwner {
 
     private fun closeGeminiOverlay() {
         if (!::geminiOverlay.isInitialized || geminiOverlay.visibility != View.VISIBLE) return
+        try { android.webkit.CookieManager.getInstance().flush() } catch (_: Exception) {}
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         if (::geminiUrlInput.isInitialized) imm?.hideSoftInputFromWindow(geminiUrlInput.windowToken, 0)
         geminiCard.animate().cancel()
