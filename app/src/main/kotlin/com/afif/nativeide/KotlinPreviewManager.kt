@@ -3,6 +3,8 @@ package com.afif.nativeide
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.text.TextUtils
@@ -386,18 +388,34 @@ private fun MainActivity.tryBuildDexPreviewView(dexBytes: ByteArray, className: 
     return try {
         val loader = InMemoryDexClassLoader(ByteBuffer.wrap(dexBytes), classLoader)
         val cls = loader.loadClass(className)
-        val instance = try { cls.getDeclaredConstructor().newInstance() } catch (_: Exception) { null }
+        val methodNames = listOf("build", "create", "render", "preview")
         val method = cls.methods.firstOrNull { m ->
-            m.name == "build" && m.parameterTypes.size == 1 && Context::class.java.isAssignableFrom(m.parameterTypes[0])
-        } ?: return Pair(null, "Class $className ditemukan, tapi belum ada method build(context: Context): View")
+            m.name in methodNames && m.parameterTypes.size == 1 && Context::class.java.isAssignableFrom(m.parameterTypes[0])
+        } ?: return Pair(null, "Class $className ditemukan, tapi belum ada method build/create/render(context: Context): View")
+        val isStatic = java.lang.reflect.Modifier.isStatic(method.modifiers)
+        val instance = if (isStatic) {
+            null
+        } else {
+            try {
+                cls.getDeclaredField("INSTANCE").get(null)
+            } catch (_: Exception) {
+                try {
+                    cls.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
         val produced = method.invoke(instance, this)
         if (produced is View) {
-            Pair(produced, "DEX aktif: $className (${dexBytes.size} bytes)")
+            Pair(produced, "DEX aktif: $className.${method.name}() · ${dexBytes.size / 1024} KB")
         } else {
-            Pair(null, "Method build() tidak mengembalikan android.view.View")
+            Pair(null, "Method ${method.name}() tidak mengembalikan android.view.View")
         }
     } catch (t: Throwable) {
-        Pair(null, "Gagal load DEX: ${t.javaClass.simpleName}: ${t.message}")
+        val cause = t.cause ?: t
+        val detail = "${cause.javaClass.simpleName}: ${cause.message ?: "unknown error"}\n\n${t.stackTraceToString()}"
+        Pair(null, "Gagal load DEX: $detail")
     }
 }
 
@@ -447,12 +465,38 @@ internal fun MainActivity.openKotlinNativePreview() {
         }
     }
 
+    var lastDexErrorLog = ""
+
+    fun copyDexLog(textToCopy: String = lastDexErrorLog) {
+        val payload = textToCopy.trim()
+        if (payload.isEmpty()) {
+            Toast.makeText(this@openKotlinNativePreview, "Belum ada log error untuk disalin", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("DEX Preview Error", payload))
+        Toast.makeText(this@openKotlinNativePreview, "Log error disalin ke clipboard!", Toast.LENGTH_SHORT).show()
+    }
+
     val statusBanner = TextView(this).apply {
         textSize = 11f
         typeface = monoFont
         setTextColor(textSub())
         setBackgroundColor(bgSubtle())
         setPadding(dp(14), dp(6), dp(14), dp(6))
+        isLongClickable = true
+        setOnLongClickListener {
+            copyDexLog(if (lastDexErrorLog.isNotBlank()) lastDexErrorLog else text.toString())
+            true
+        }
+    }
+
+    val copyErrorBtn = makeActionChip("Salin Error") {
+        copyDexLog(if (lastDexErrorLog.isNotBlank()) lastDexErrorLog else statusBanner.text.toString())
+    }.apply {
+        setTextColor(Color.WHITE)
+        background = roundedRipple(Color.parseColor("#DC2626"), Color.TRANSPARENT, 999, 0, Color.parseColor("#44FFFFFF"))
+        visibility = View.GONE
     }
 
     val previewFrame = FrameLayout(this)
@@ -462,6 +506,57 @@ internal fun MainActivity.openKotlinNativePreview() {
         setPadding(dp(16), dp(14), dp(16), dp(28))
         clipToPadding = false
         clipChildren = false
+    }
+
+    fun showDexErrorLog(summary: String, fullLog: String = summary) {
+        lastDexErrorLog = fullLog
+        val shortMsg = summary.lineSequence().firstOrNull()?.take(110).orEmpty()
+        statusBanner.text = "✗ $shortMsg (tahan untuk salin)"
+        copyErrorBtn.visibility = View.VISIBLE
+        previewContainer.removeAllViews()
+        previewContainer.setPadding(dp(14), dp(14), dp(14), dp(20))
+        val errCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(
+                if (isDark) Color.parseColor("#2B1418") else Color.parseColor("#FEF2F2"),
+                Color.parseColor("#EF4444"),
+                14,
+                1
+            )
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        val errHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        errHead.addView(TextView(this).apply {
+            text = "Log Error DEX Preview"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(if (isDark) Color.parseColor("#FCA5A5") else Color.parseColor("#B91C1C"))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val cardCopyBtn = Button(this).apply {
+            text = "Salin Error"
+            textSize = 11.5f
+            isAllCaps = false
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedRipple(Color.parseColor("#DC2626"), Color.TRANSPARENT, 999, 0, Color.parseColor("#44FFFFFF"))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            attachPressFeedback(this, 0.94f, 0.85f)
+            setOnClickListener { copyDexLog(fullLog) }
+        }
+        errHead.addView(cardCopyBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        errCard.addView(errHead, lpMatchWrap(0, 0, 0, 8))
+        errCard.addView(TextView(this).apply {
+            text = fullLog
+            textSize = 11f
+            typeface = monoFont
+            setTextIsSelectable(true)
+            setTextColor(if (isDark) Color.parseColor("#FECACA") else Color.parseColor("#7F1D1D"))
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }, lpMatchWrap(0, 0, 0, 0))
+        previewContainer.addView(errCard, lpMatchWrap(0, 4, 0, 8))
     }
 
     fun buildLeafView(n: ComposePreviewNode): View {
@@ -712,13 +807,17 @@ internal fun MainActivity.openKotlinNativePreview() {
                     return@setPositiveButton
                 }
                 val (view, info) = tryBuildDexPreviewView(f.readBytes(), clsEt.text.toString().trim())
-                statusBanner.text = info
                 if (view != null) {
+                    lastDexErrorLog = ""
+                    copyErrorBtn.visibility = View.GONE
+                    statusBanner.text = info
                     previewContainer.removeAllViews()
+                    previewContainer.setPadding(0, 0, 0, 0)
                     previewContainer.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                     titleView.text = "DEX Preview · ${f.name}"
                 } else {
-                    Toast.makeText(this@openKotlinNativePreview, info, Toast.LENGTH_LONG).show()
+                    showDexErrorLog(info, info)
+                    Toast.makeText(this@openKotlinNativePreview, "Error dimuat — ketuk Salin Error", Toast.LENGTH_LONG).show()
                 }
             }
             .setNegativeButton("Batal", null)
@@ -800,7 +899,7 @@ internal fun MainActivity.openKotlinNativePreview() {
                 if (!success) {
                     val msg = failMsg.ifBlank { "Timeout menunggu preview.dex" }
                     uiHandler.post {
-                        statusBanner.text = "✗ $msg"
+                        showDexErrorLog(msg, msg)
                         Toast.makeText(this@openKotlinNativePreview, msg, Toast.LENGTH_LONG).show()
                     }
                     return@Thread
@@ -820,7 +919,7 @@ internal fun MainActivity.openKotlinNativePreview() {
                     }
                 }
                 if (dexUrl.isBlank()) {
-                    uiHandler.post { statusBanner.text = "✗ Asset preview.dex tidak ditemukan di release preview-dex-latest" }
+                    uiHandler.post { showDexErrorLog("Asset preview.dex tidak ditemukan di release preview-dex-latest") }
                     return@Thread
                 }
                 val conn = (URL(dexUrl).openConnection() as HttpURLConnection).apply {
@@ -838,27 +937,84 @@ internal fun MainActivity.openKotlinNativePreview() {
                     val (view, info) = tryBuildDexPreviewView(dexBytes, "com.afif.nativeide.DynamicPreview")
                     statusBanner.text = info
                     if (view != null) {
+                        lastDexErrorLog = ""
+                        copyErrorBtn.visibility = View.GONE
                         previewContainer.removeAllViews()
+                        previewContainer.setPadding(0, 0, 0, 0)
                         previewContainer.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                         titleView.text = "DEX Preview · live"
                         Toast.makeText(this@openKotlinNativePreview, "preview.dex dimuat (${dexBytes.size} bytes)!", Toast.LENGTH_SHORT).show()
                     } else {
-                        Toast.makeText(this@openKotlinNativePreview, "preview.dex tersimpan (${dexBytes.size} bytes). Ketuk Load .dex untuk pilih class.", Toast.LENGTH_LONG).show()
+                        showDexErrorLog(info, info)
+                        Toast.makeText(this@openKotlinNativePreview, "preview.dex tersimpan (${dexBytes.size} bytes), ketuk Salin Error untuk detail.", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 val msg = e.message ?: "Error Build DEX"
+                val full = "${e.javaClass.simpleName}: $msg\n\n${e.stackTraceToString()}"
                 uiHandler.post {
-                    statusBanner.text = "✗ $msg"
-                    Toast.makeText(this@openKotlinNativePreview, msg, Toast.LENGTH_LONG).show()
+                    showDexErrorLog(msg, full)
+                    Toast.makeText(this@openKotlinNativePreview, "Error Build DEX — ketuk Salin Error", Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
     }
 
-    val reloadChip = makeActionChip("Reload") { renderComposePreview() }
-    val buildDexChip = makeActionChip("Build DEX") { triggerAndLoadPreviewDex() }
-    val dexChip = makeActionChip("Load .dex", isPrimary = true) { showLoadDexDialog() }
+    var isFullscreen = false
+    val dm = resources.displayMetrics
+
+    fun loadCachedDexIfAvailable(silentWhenMissing: Boolean = false): Boolean {
+        val localDex = File(filesDir, "preview.dex")
+        if (!localDex.exists() || !localDex.canRead()) {
+            if (!silentWhenMissing) {
+                statusBanner.text = "Belum ada preview.dex lokal. Tekan Build DEX untuk compile dari GitHub Actions."
+            }
+            return false
+        }
+        val dexBytes = localDex.readBytes()
+        val (view, info) = tryBuildDexPreviewView(dexBytes, "com.afif.nativeide.DynamicPreview")
+        if (view != null) {
+            lastDexErrorLog = ""
+            copyErrorBtn.visibility = View.GONE
+            statusBanner.text = info
+            previewContainer.removeAllViews()
+            previewContainer.setPadding(0, 0, 0, 0)
+            for (idx in previewFrame.childCount - 1 downTo 1) {
+                previewFrame.removeViewAt(idx)
+            }
+            previewContainer.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            titleView.text = "DEX Preview · live"
+            return true
+        } else {
+            showDexErrorLog(info, info)
+            if (!silentWhenMissing) {
+                Toast.makeText(this@openKotlinNativePreview, "Error load DEX — ketuk Salin Error", Toast.LENGTH_LONG).show()
+            }
+        }
+        return false
+    }
+
+    val buildDexChip = makeActionChip("Build DEX", isPrimary = true) { triggerAndLoadPreviewDex() }
+    val dexChip = makeActionChip("Load .dex") { showLoadDexDialog() }
+    val expandBtn = TextView(this).apply {
+        text = "⤢"
+        textSize = 15f
+        gravity = Gravity.CENTER
+        setTextColor(textMuted())
+        background = roundedRipple(Color.TRANSPARENT, Color.TRANSPARENT, 999, 0)
+        attachPressFeedback(this, 0.9f, 0.75f)
+        setOnClickListener {
+            isFullscreen = !isFullscreen
+            text = if (isFullscreen) "⤡" else "⤢"
+            if (isFullscreen) {
+                dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                root.background = roundedBox(bgBase(), Color.TRANSPARENT, 0, 0)
+            } else {
+                dialog.window?.setLayout((dm.widthPixels * 0.95f).toInt(), (dm.heightPixels * 0.88f).toInt())
+                root.background = roundedBox(bgBase(), borderColor(), 16, 1)
+            }
+        }
+    }
     val closeBtn = TextView(this).apply {
         text = "×"
         textSize = 20f
@@ -870,9 +1026,10 @@ internal fun MainActivity.openKotlinNativePreview() {
     }
 
     header.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-    header.addView(reloadChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+    header.addView(copyErrorBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
     header.addView(buildDexChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
     header.addView(dexChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+    header.addView(expandBtn, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(2) })
     header.addView(closeBtn, LinearLayout.LayoutParams(dp(28), dp(28)))
 
     val scroll = ScrollView(this).apply {
@@ -886,10 +1043,30 @@ internal fun MainActivity.openKotlinNativePreview() {
     root.addView(previewFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
     dialog.setContentView(root)
-    val dm = resources.displayMetrics
-    dialog.window?.setLayout((dm.widthPixels * 0.94f).toInt(), (dm.heightPixels * 0.86f).toInt())
+    dialog.window?.setLayout((dm.widthPixels * 0.95f).toInt(), (dm.heightPixels * 0.88f).toInt())
     dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
     dialog.show()
 
-    renderComposePreview()
+    // Prioritaskan DEX Preview asli jika preview.dex sudah ada di cache lokal
+    if (!loadCachedDexIfAvailable(silentWhenMissing = true)) {
+        titleView.text = "DEX Preview"
+        statusBanner.text = "Belum ada preview.dex lokal. Tekan Build DEX untuk compile DynamicPreview.kt."
+        previewContainer.removeAllViews()
+        previewContainer.setPadding(dp(20), dp(24), dp(20), dp(24))
+        previewContainer.addView(TextView(this).apply {
+            text = "Mode DEX Preview"
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary())
+            gravity = Gravity.CENTER
+        }, lpMatchWrap(0, 8, 0, 6))
+        previewContainer.addView(TextView(this).apply {
+            text = "Preview lokal regex dilewati agar UI yang tampil 100% bytecode Android asli dari DynamicPreview.kt.
+
+Tekan 'Build DEX' untuk compile & unduh preview.dex otomatis dari GitHub Actions, atau 'Load .dex' untuk memuat file lokal."
+            textSize = 12.5f
+            setTextColor(textMuted())
+            gravity = Gravity.CENTER
+        }, lpMatchWrap(0, 0, 0, 14))
+    }
 }
