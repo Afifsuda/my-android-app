@@ -96,16 +96,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class TemplateDef(
-    val id: String,
-    val title: String,
-    val badge: String,
-    val branch: String,
-    val defaultAppName: String,
-    val defaultPkg: String,
-    val defaultLoc: String,
-    val accentHex: String
-)
 
 
 // --- GeminiOverlayManager.kt (ekstensi MainActivity) ---
@@ -156,7 +146,7 @@ internal fun MainActivity.buildGeminiOverlay() {
 
     val iconTint = textBody()
     val backBtn = makeHeaderBtn("back", iconTint, "Kembali") {
-        if (::geminiWebView.isInitialized && geminiWebView.canGoBack()) {
+        if (_isInit_geminiWebView() && geminiWebView.canGoBack()) {
             geminiWebView.goBack()
         }
     }
@@ -180,7 +170,7 @@ internal fun MainActivity.buildGeminiOverlay() {
                 if (targetUrl.isNotEmpty() && !targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
                     targetUrl = "https://$targetUrl"
                 }
-                if (targetUrl.isNotEmpty() && ::geminiWebView.isInitialized) {
+                if (targetUrl.isNotEmpty() && _isInit_geminiWebView()) {
                     geminiWebView.loadUrl(targetUrl)
                 }
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -192,7 +182,7 @@ internal fun MainActivity.buildGeminiOverlay() {
     }
 
     val reloadBtn = makeHeaderBtn("refresh", iconTint, "Muat Ulang") {
-        if (::geminiWebView.isInitialized) geminiWebView.reload()
+        if (_isInit_geminiWebView()) geminiWebView.reload()
     }
 
     val closeTv = TextView(this).apply {
@@ -252,7 +242,7 @@ internal fun MainActivity.buildGeminiOverlay() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (!url.isNullOrBlank() && ::geminiUrlInput.isInitialized && !geminiUrlInput.hasFocus()) {
+                if (!url.isNullOrBlank() && _isInit_geminiUrlInput() && !geminiUrlInput.hasFocus()) {
                     geminiUrlInput.setText(url)
                 }
                 try { android.webkit.CookieManager.getInstance().flush() } catch (_: Exception) {}
@@ -368,7 +358,7 @@ internal fun MainActivity.injectGeminiOverlayTweaks(view: WebView?, url: String?
 }
 
 internal fun MainActivity.openGeminiOverlay() {
-    if (!::geminiOverlay.isInitialized) buildGeminiOverlay()
+    if (!_isInit_geminiOverlay()) buildGeminiOverlay()
     if (!geminiLoadedOnce) {
         geminiLoadedOnce = true
         geminiWebView.loadUrl(geminiDefaultUrl)
@@ -389,10 +379,10 @@ internal fun MainActivity.openGeminiOverlay() {
 }
 
 internal fun MainActivity.closeGeminiOverlay() {
-    if (!::geminiOverlay.isInitialized || geminiOverlay.visibility != View.VISIBLE) return
+    if (!_isInit_geminiOverlay() || geminiOverlay.visibility != View.VISIBLE) return
     try { android.webkit.CookieManager.getInstance().flush() } catch (_: Exception) {}
     val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    if (::geminiUrlInput.isInitialized) imm?.hideSoftInputFromWindow(geminiUrlInput.windowToken, 0)
+    if (_isInit_geminiUrlInput()) imm?.hideSoftInputFromWindow(geminiUrlInput.windowToken, 0)
     geminiCard.animate().cancel()
     geminiCard.animate()
         .alpha(0f)
@@ -410,7 +400,7 @@ internal fun MainActivity.closeGeminiOverlay() {
 }
 
 internal fun MainActivity.toggleGeminiOverlay() {
-    if (::geminiOverlay.isInitialized && geminiOverlay.visibility == View.VISIBLE) {
+    if (_isInit_geminiOverlay() && geminiOverlay.visibility == View.VISIBLE) {
         closeGeminiOverlay()
     } else {
         openGeminiOverlay()
