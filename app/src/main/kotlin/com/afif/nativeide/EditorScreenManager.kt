@@ -223,6 +223,14 @@ internal fun MainActivity.buildEditorScreen() {
         ViewGroup.LayoutParams.WRAP_CONTENT,
         Gravity.TOP
     ))
+    cfWorkerBar = buildCfWorkerBar()
+    editorScreen.addView(cfWorkerBar, FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        Gravity.TOP or Gravity.CENTER_HORIZONTAL
+    ).apply {
+        topMargin = dp(56)
+    })
 
     // Floating File Explorer Drawer (exact 1:1 match index.html #file-explorer)
     explorerDrawer = LinearLayout(this).apply {
@@ -572,7 +580,7 @@ internal fun MainActivity.renderTabs() {
     for (path in openTabs) {
         val active = path == activePath
         val isDirty = dirtyPaths.contains(path)
-        val shortName = path.substringAfterLast('/') + if (isDirty) " *" else ""
+        val shortName = (if (path == CF_WORKER_VIRTUAL_PATH) "worker.js [CF]" else path.substringAfterLast('/')) + if (isDirty) " *" else ""
 
         val tabPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -623,17 +631,25 @@ internal fun MainActivity.openFile(path: String) {
     activePath = path
     if (!openTabs.contains(path)) openTabs.add(path)
     suppressWatcher = true
-    codeEditor.setText(NativeCore.nativeReadFile(path))
+    codeEditor.setText(if (path == CF_WORKER_VIRTUAL_PATH) loadCfWorkerDraft() else NativeCore.nativeReadFile(path))
     suppressWatcher = false
     updateLineNumbers()
     renderTabs()
     renderFileTree()
     updateHistoryIcons()
+    updateCfWorkerBarVisibility()
     scheduleSyntaxHighlight()
 }
 
 internal fun MainActivity.saveCurrentFile(silent: Boolean = false) {
     val text = codeEditor.text.toString()
+    if (activePath == CF_WORKER_VIRTUAL_PATH) {
+        saveCfWorkerDraft(text)
+        dirtyPaths.remove(activePath)
+        renderTabs()
+        if (!silent) Toast.makeText(this, "Draft worker.js disimpan lokal", Toast.LENGTH_SHORT).show()
+        return
+    }
     NativeCore.nativeWriteFile(activePath, text)
     persistActiveFileToSavedProject(activePath, text)
     if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(activePath, text)
