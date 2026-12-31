@@ -23,6 +23,10 @@ import android.widget.Toast
 import dalvik.system.InMemoryDexClassLoader
 import java.io.File
 import java.nio.ByteBuffer
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.net.URL
+import java.net.HttpURLConnection
 
 private data class ComposePreviewNode(
     val kind: String,
@@ -714,7 +718,112 @@ internal fun MainActivity.openKotlinNativePreview() {
             .show()
     }
 
+    fun triggerAndLoadPreviewDex() {
+        val cfg = loadGhConfig()
+        if (cfg.token.isBlank()) {
+            Toast.makeText(this@openKotlinNativePreview, "Isi PAT GitHub di pengaturan dulu", Toast.LENGTH_LONG).show()
+            openGhModal()
+            return
+        }
+        statusBanner.text = "⏳ Memicu build-preview-dex.yml di ${cfg.owner}/${cfg.repo}..."
+        Thread {
+            try {
+                val brEnc = URLEncoder.encode(cfg.branch, "UTF-8")
+                val prevRunId = try {
+                    val prevRaw = ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/runs?branch=$brEnc&per_page=1&_t=${System.currentTimeMillis()}")
+                    JSONObject(prevRaw).optJSONArray("workflow_runs")?.optJSONObject(0)?.optLong("id", -1L) ?: -1L
+                } catch (_: Exception) { -1L }
+
+                val dispatchBody = JSONObject().put("ref", cfg.branch).toString()
+                ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/workflows/build-preview-dex.yml/dispatches", "POST", dispatchBody)
+                uiHandler.post { statusBanner.text = "⏳ Workflow build-preview-dex.yml berjalan..." }
+
+                var attempts = 0
+                var success = false
+                var failMsg = ""
+                while (attempts < 60) {
+                    attempts++
+                    Thread.sleep(4000L)
+                    val runsRaw = ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/runs?branch=$brEnc&per_page=3&_t=${System.currentTimeMillis()}")
+                    val runs = JSONObject(runsRaw).optJSONArray("workflow_runs") ?: continue
+                    val targetRun = (0 until runs.length()).asSequence()
+                        .mapNotNull { runs.optJSONObject(it) }
+                        .firstOrNull { it.optLong("id", -1L) != prevRunId && it.optString("path").contains("build-preview-dex") }
+                        ?: continue
+                    val status = targetRun.optString("status")
+                    val conclusion = targetRun.optString("conclusion")
+                    val runNum = targetRun.optInt("run_number", 0)
+                    uiHandler.post { statusBanner.text = "⏳ Run #$runNum: $status ${if (conclusion.isNotEmpty()) "($conclusion)" else ""}" }
+                    if (status == "completed") {
+                        if (conclusion == "success") {
+                            success = true
+                        } else {
+                            failMsg = "build-preview-dex gagal ($conclusion)"
+                        }
+                        break
+                    }
+                }
+                if (!success) {
+                    val msg = failMsg.ifBlank { "Timeout menunggu preview.dex" }
+                    uiHandler.post {
+                        statusBanner.text = "✗ $msg"
+                        Toast.makeText(this@openKotlinNativePreview, msg, Toast.LENGTH_LONG).show()
+                    }
+                    return@Thread
+                }
+
+                uiHandler.post { statusBanner.text = "⏳ Mengunduh preview.dex..." }
+                val rel = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/releases/tags/preview-dex-latest?_t=${System.currentTimeMillis()}"))
+                val assets = rel.optJSONArray("assets")
+                var dexUrl = ""
+                if (assets != null) {
+                    for (k in 0 until assets.length()) {
+                        val a = assets.optJSONObject(k) ?: continue
+                        if (a.optString("name") == "preview.dex") {
+                            dexUrl = a.optString("browser_download_url")
+                            break
+                        }
+                    }
+                }
+                if (dexUrl.isBlank()) {
+                    uiHandler.post { statusBanner.text = "✗ Asset preview.dex tidak ditemukan di release preview-dex-latest" }
+                    return@Thread
+                }
+                val conn = (URL(dexUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 15000
+                    readTimeout = 25000
+                    if (cfg.token.isNotBlank()) setRequestProperty("Authorization", "Bearer ${cfg.token}")
+                }
+                val dexBytes = conn.inputStream.use { it.readBytes() }
+                conn.disconnect()
+                val localDex = File(filesDir, "preview.dex")
+                localDex.writeBytes(dexBytes)
+
+                uiHandler.post {
+                    val (view, info) = tryBuildDexPreviewView(dexBytes, "com.afif.nativeide.DynamicPreview")
+                    statusBanner.text = info
+                    if (view != null) {
+                        previewContainer.removeAllViews()
+                        previewContainer.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                        titleView.text = "DEX Preview · live"
+                        Toast.makeText(this@openKotlinNativePreview, "preview.dex dimuat (${dexBytes.size} bytes)!", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this@openKotlinNativePreview, "preview.dex tersimpan (${dexBytes.size} bytes). Ketuk Load .dex untuk pilih class.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: "Error Build DEX"
+                uiHandler.post {
+                    statusBanner.text = "✗ $msg"
+                    Toast.makeText(this@openKotlinNativePreview, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
     val reloadChip = makeActionChip("Reload") { renderComposePreview() }
+    val buildDexChip = makeActionChip("Build DEX") { triggerAndLoadPreviewDex() }
     val dexChip = makeActionChip("Load .dex", isPrimary = true) { showLoadDexDialog() }
     val closeBtn = TextView(this).apply {
         text = "×"
@@ -725,7 +834,8 @@ internal fun MainActivity.openKotlinNativePreview() {
     }
 
     header.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-    header.addView(reloadChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(5) })
+    header.addView(reloadChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
+    header.addView(buildDexChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
     header.addView(dexChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
     header.addView(closeBtn, LinearLayout.LayoutParams(dp(28), dp(28)))
 
