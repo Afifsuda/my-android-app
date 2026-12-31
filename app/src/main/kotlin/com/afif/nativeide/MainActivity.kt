@@ -272,6 +272,7 @@ class MainActivity : Activity(), LifecycleOwner {
     internal lateinit var explorerDrawer: LinearLayout
     internal lateinit var fileTreeContainer: LinearLayout
     internal lateinit var tabBarContainer: LinearLayout
+    internal lateinit var cfWorkerBar: LinearLayout
     internal lateinit var searchCapsule: LinearLayout
     internal lateinit var searchInput: EditText
     internal lateinit var searchCountLabel: TextView
@@ -676,6 +677,7 @@ class MainActivity : Activity(), LifecycleOwner {
     internal fun _isInit_webPreviewModal(): Boolean = ::webPreviewModal.isInitialized
     internal fun _isInit_webPreviewReloadBtn(): Boolean = ::webPreviewReloadBtn.isInitialized
     internal fun _isInit_webPreviewView(): Boolean = ::webPreviewView.isInitialized
+    internal fun _isInit_cfWorkerBar(): Boolean = ::cfWorkerBar.isInitialized
 
 }
 
