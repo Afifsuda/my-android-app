@@ -11,108 +11,234 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Space
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import dalvik.system.InMemoryDexClassLoader
 import java.io.File
 import java.nio.ByteBuffer
 
-private data class KtPreviewWidget(
+private data class ComposePreviewNode(
     val kind: String,
-    val label: String,
+    val label: String = "",
     val hint: String = "",
     val textColor: Int? = null,
     val bgColor: Int? = null,
+    val cornerRadiusDp: Float = 0f,
+    val elevationDp: Float = 0f,
     val textSizeSp: Float? = null,
     val isBold: Boolean = false,
+    val shadowRadius: Float = 0f,
+    val shadowDx: Float = 0f,
+    val shadowDy: Float = 0f,
+    val shadowColor: Int = Color.TRANSPARENT,
+    val spacerHeightDp: Int = 0,
+    val centerAlign: Boolean = false,
     val lineNum: Int = 0
 )
 
-private fun parseSafeColor(hex: String): Int? {
-    return try {
-        Color.parseColor(hex.trim())
-    } catch (_: Exception) {
-        null
+private fun parseComposeColorToken(token: String): Int? {
+    val clean = token.trim()
+    return when {
+        clean.equals("Color.White", ignoreCase = true) -> Color.WHITE
+        clean.equals("Color.Black", ignoreCase = true) -> Color.BLACK
+        clean.equals("Color.Transparent", ignoreCase = true) -> Color.TRANSPARENT
+        clean.equals("Color.Gray", ignoreCase = true) -> Color.GRAY
+        clean.equals("Color.Red", ignoreCase = true) -> Color.parseColor("#EF4444")
+        clean.equals("Color.Green", ignoreCase = true) -> Color.parseColor("#10B981")
+        clean.equals("Color.Blue", ignoreCase = true) -> Color.parseColor("#2563EB")
+        clean.startsWith("0x") || clean.startsWith("0X") -> {
+            val hex = clean.substring(2)
+            try { Color.parseColor("#$hex") } catch (_: Exception) { null }
+        }
+        clean.startsWith("#") -> try { Color.parseColor(clean) } catch (_: Exception) { null }
+        else -> null
     }
 }
 
-private fun parseKotlinUiWidgets(source: String): List<KtPreviewWidget> {
+private fun substituteComposeVars(text: String, vars: Map<String, String>): String {
+    var out = text
+    for ((k, v) in vars) {
+        out = out.replace("\${$k}", v).replace("$$k", v)
+    }
+    return out
+}
+
+private fun parseComposeNodes(source: String): Triple<List<ComposePreviewNode>, Int?, Triple<Int?, Float, Float>> {
     val lines = source.lines()
-    val results = mutableListOf<KtPreviewWidget>()
-    val widgetRe = Regex("\\b(TextView|EditText|Button|CheckBox|Switch)\\s*\\(")
-    val textRe = Regex("\\btext\\s*=\\s*\"([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"")
-    val hintRe = Regex("\\bhint\\s*=\\s*\"([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"")
-    val sizeRe = Regex("\\btextSize\\s*=\\s*(\\d+(?:\\.\\d+)?)f")
-    val textColorRe = Regex("setTextColor\\s*\\(\\s*Color\\.parseColor\\(\"([^\"]+)\"\\)")
-    val bgColorRe = Regex("setBackgroundColor\\s*\\(\\s*Color\\.parseColor\\(\"([^\"]+)\"\\)")
-    val roundedColorRe = Regex("roundedBox\\s*\\(\\s*Color\\.parseColor\\(\"([^\"]+)\"\\)")
-    val funRe = Regex("\\bfun\\s+(?:[A-Za-z0-9_]+\\.)?([A-Za-z0-9_]+)\\s*\\(")
+    val nodes = mutableListOf<ComposePreviewNode>()
+    val vars = mutableMapOf<String, String>()
+
+    // 1. Collect remember { mutableStateOf("...") } defaults
+    val stateRe = Regex("(?:var|val)\\s+([A-Za-z0-9_]+)\\s+by\\s+remember\\s*\\{\\s*mutableStateOf\\s*\\(\\s*\"([^\"]*)\"")
+    for (m in stateRe.findAll(source)) {
+        vars[m.groupValues[1]] = m.groupValues[2]
+    }
+    // 2. Collect simple call-site string args like Greeting("Android")
+    val paramDefRe = Regex("fun\\s+([A-Za-z0-9_]+)\\s*\\(\\s*([A-Za-z0-9_]+)\\s*:\\s*String")
+    for (defM in paramDefRe.findAll(source)) {
+        val fn = defM.groupValues[1]
+        val pName = defM.groupValues[2]
+        val callRe = Regex("\\b$fn\\s*\\(\\s*\"([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"")
+        val cm = callRe.find(source)
+        if (cm != null && !vars.containsKey(pName)) vars[pName] = cm.groupValues[1]
+    }
+
+    // Extract optional Surface background color & Card style
+    val surfaceColorRe = Regex("Surface\\s*\\([^)]*color\\s*=\\s*Color\\((0x[0-9A-Fa-f]{6,8})\\)", RegexOption.DOT_MATCHES_ALL)
+    val surfaceBg = surfaceColorRe.find(source)?.groupValues?.get(1)?.let { parseComposeColorToken(it) }
+
+    val cardBlockRe = Regex("Card\\s*\\((.*?)\\)\\s*\\{", RegexOption.DOT_MATCHES_ALL)
+    val cardMatch = cardBlockRe.find(source)?.groupValues?.get(1).orEmpty()
+    val cardBg = Regex("containerColor\\s*=\\s*(Color\\.[A-Za-z]+|Color\\((0x[0-9A-Fa-f]{6,8})\\))").find(cardMatch)?.let {
+        val raw = if (it.groupValues[2].isNotEmpty()) it.groupValues[2] else it.groupValues[1]
+        parseComposeColorToken(raw)
+    }
+    val cardRadius = Regex("RoundedCornerShape\\s*\\(\\s*(\\d+(?:\\.\\d+)?)\\.dp").find(cardMatch)?.groupValues?.get(1)?.toFloatOrNull() ?: 16f
+    val cardElev = Regex("defaultElevation\\s*=\\s*(\\d+(?:\\.\\d+)?)\\.dp").find(cardMatch)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+
+    val globalCenter = source.contains("Alignment.CenterHorizontally")
+
+    val widgetRe = Regex("\\b(Text|Button|OutlinedButton|TextButton|ElevatedButton|OutlinedTextField|TextField|Checkbox|Switch|Spacer)\\s*\\(")
+    val textArgRe = Regex("\\btext\\s*=\\s*\"([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"")
+    val directTextRe = Regex("\\bText\\s*\\(\\s*\"([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"")
+    val placeholderRe = Regex("\\b(?:placeholder|label)\\s*=\\s*\\{\\s*Text\\s*\\(\\s*\"([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"")
+    val fontSizeRe = Regex("\\bfontSize\\s*=\\s*(\\d+(?:\\.\\d+)?)\\.sp")
+    val textColorRe = Regex("\\bcolor\\s*=\\s*(Color\\.[A-Za-z]+|Color\\((0x[0-9A-Fa-f]{6,8})\\))")
+    val containerColorRe = Regex("\\bcontainerColor\\s*=\\s*(Color\\.[A-Za-z]+|Color\\((0x[0-9A-Fa-f]{6,8})\\))")
+    val shapeRe = Regex("RoundedCornerShape\\s*\\(\\s*(\\d+(?:\\.\\d+)?)\\.dp")
+    val elevRe = Regex("defaultElevation\\s*=\\s*(\\d+(?:\\.\\d+)?)\\.dp")
+    val spacerRe = Regex("height\\s*\\(\\s*(\\d+)\\.dp\\s*\\)")
+    val shadowRe = Regex("Shadow\\s*\\((.*?)\\)", RegexOption.DOT_MATCHES_ALL)
 
     var i = 0
-    while (i < lines.size && results.size < 80) {
+    while (i < lines.size && nodes.size < 100) {
         val line = lines[i]
+        val trim = line.trimStart()
+        if (trim.startsWith("import ") || trim.startsWith("//") || trim.startsWith("*")) {
+            i++
+            continue
+        }
         val wm = widgetRe.find(line)
         if (wm != null) {
             val kind = wm.groupValues[1]
+            // Avoid matching placeholder = { Text("...") } as a standalone Text below
+            if (kind == "Text" && (trim.startsWith("placeholder") || trim.startsWith("label"))) {
+                i++
+                continue
+            }
             val sb = StringBuilder()
-            var depth = 0
-            var startedBlock = false
+            var paren = 0
+            var brace = 0
+            var startedParen = false
+            var startedBrace = false
             var endIdx = i
-            val maxLook = (i + 24).coerceAtMost(lines.size - 1)
+            val maxLook = (i + 26).coerceAtMost(lines.size - 1)
             for (j in i..maxLook) {
                 val lj = lines[j]
                 sb.append(lj).append('\n')
                 for (ch in lj) {
-                    if (ch == '{') {
-                        depth++
-                        startedBlock = true
-                    } else if (ch == '}') {
-                        depth--
+                    when (ch) {
+                        '(' -> { paren++; startedParen = true }
+                        ')' -> paren--
+                        '{' -> { brace++; startedBrace = true }
+                        '}' -> brace--
                     }
                 }
                 endIdx = j
-                if (startedBlock && depth <= 0) break
-                if (!startedBlock && j > i + 1) break
+                val isBtn = kind.endsWith("Button")
+                if (!isBtn && startedParen && paren <= 0) break
+                if (isBtn && startedBrace && brace <= 0) break
+                if (!startedParen && j > i + 1) break
             }
             val block = sb.toString()
-            val lbl = textRe.find(block)?.groupValues?.get(1)?.replace("\\n", "\n") ?: ""
-            val hnt = hintRe.find(block)?.groupValues?.get(1) ?: ""
-            val sz = sizeRe.find(block)?.groupValues?.get(1)?.toFloatOrNull()
-            val tc = textColorRe.find(block)?.groupValues?.get(1)?.let { parseSafeColor(it) }
-            val bc = bgColorRe.find(block)?.groupValues?.get(1)?.let { parseSafeColor(it) }
-                ?: roundedColorRe.find(block)?.groupValues?.get(1)?.let { parseSafeColor(it) }
-            val bold = block.contains("Typeface.BOLD")
-            if (lbl.isNotBlank() || hnt.isNotBlank() || kind == "EditText" || kind == "Button") {
-                results.add(
-                    KtPreviewWidget(
-                        kind = kind,
-                        label = lbl,
-                        hint = hnt,
-                        textColor = tc,
-                        bgColor = bc,
-                        textSizeSp = sz,
-                        isBold = bold,
-                        lineNum = i + 1
-                    )
-                )
+
+            if (kind == "Spacer") {
+                val h = spacerRe.find(block)?.groupValues?.get(1)?.toIntOrNull() ?: 8
+                nodes.add(ComposePreviewNode(kind = "Spacer", spacerHeightDp = h, lineNum = i + 1))
+                i = endIdx + 1
+                continue
             }
+
+            val rawLabel = if (kind.endsWith("Button")) {
+                textArgRe.find(block)?.groupValues?.get(1)
+                    ?: directTextRe.find(block)?.groupValues?.get(1)
+                    ?: "Button"
+            } else {
+                textArgRe.find(block)?.groupValues?.get(1)
+                    ?: directTextRe.find(block)?.groupValues?.get(1)
+                    ?: ""
+            }
+            val label = substituteComposeVars(rawLabel.replace("\\n", "\n"), vars)
+            val hint = substituteComposeVars(placeholderRe.find(block)?.groupValues?.get(1) ?: "", vars)
+            val fSize = fontSizeRe.find(block)?.groupValues?.get(1)?.toFloatOrNull()
+            val tColor = textColorRe.find(block)?.let {
+                val tok = if (it.groupValues[2].isNotEmpty()) it.groupValues[2] else it.groupValues[1]
+                parseComposeColorToken(tok)
+            }
+            val bgColor = containerColorRe.find(block)?.let {
+                val tok = if (it.groupValues[2].isNotEmpty()) it.groupValues[2] else it.groupValues[1]
+                parseComposeColorToken(tok)
+            }
+            val radius = shapeRe.find(block)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+            val elev = elevRe.find(block)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+            val bold = block.contains("FontWeight.Bold") || block.contains("FontWeight.SemiBold")
+
+            var shR = 0f
+            var shDx = 0f
+            var shDy = 0f
+            var shCol = Color.TRANSPARENT
+            val shBlock = shadowRe.find(block)?.groupValues?.get(1)
+            if (shBlock != null) {
+                shR = Regex("blurRadius\\s*=\\s*(\\d+(?:\\.\\d+)?)f?").find(shBlock)?.groupValues?.get(1)?.toFloatOrNull() ?: 4f
+                val off = Regex("Offset\\s*\\(\\s*(-?\\d+(?:\\.\\d+)?)f?\\s*,\\s*(-?\\d+(?:\\.\\d+)?)f?\\s*\\)").find(shBlock)
+                shDx = off?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+                shDy = off?.groupValues?.get(2)?.toFloatOrNull() ?: 2f
+                val colTok = Regex("color\\s*=\\s*(Color\\.[A-Za-z]+|Color\\((0x[0-9A-Fa-f]{6,8})\\))").find(shBlock)
+                if (colTok != null) {
+                    val tok = if (colTok.groupValues[2].isNotEmpty()) colTok.groupValues[2] else colTok.groupValues[1]
+                    shCol = parseComposeColorToken(tok) ?: Color.parseColor("#33000000")
+                } else {
+                    shCol = Color.parseColor("#33000000")
+                }
+            }
+
+            if (kind == "Text" && label.isBlank()) {
+                i = endIdx + 1
+                continue
+            }
+
+            nodes.add(
+                ComposePreviewNode(
+                    kind = kind,
+                    label = label,
+                    hint = hint,
+                    textColor = tColor,
+                    bgColor = bgColor,
+                    cornerRadiusDp = radius,
+                    elevationDp = elev,
+                    textSizeSp = fSize,
+                    isBold = bold,
+                    shadowRadius = shR,
+                    shadowDx = shDx,
+                    shadowDy = shDy,
+                    shadowColor = shCol,
+                    centerAlign = globalCenter,
+                    lineNum = i + 1
+                )
+            )
             i = endIdx + 1
             continue
         }
-        val fm = funRe.find(line)
-        if (fm != null && (line.trimStart().startsWith("fun ") || line.trimStart().startsWith("internal fun ") || line.trimStart().startsWith("private fun "))) {
-            val fnName = fm.groupValues[1]
-            if (results.lastOrNull()?.kind != "SECTION") {
-                results.add(KtPreviewWidget(kind = "SECTION", label = "fun $fnName()", lineNum = i + 1))
-            }
-        }
         i++
     }
-    return results
+    return Triple(nodes, surfaceBg, Triple(cardBg, cardRadius, cardElev))
 }
 
 private fun MainActivity.tryBuildDexPreviewView(dexBytes: ByteArray, className: String): Pair<View?, String> {
@@ -152,7 +278,7 @@ internal fun MainActivity.openKotlinNativePreview() {
         setBackgroundColor(if (isDark) Color.parseColor("#22272E") else Color.parseColor("#ECFDF5"))
     }
     val titleView = TextView(this).apply {
-        text = "Kotlin Preview"
+        text = "Compose Preview"
         textSize = 13f
         setTypeface(null, Typeface.BOLD)
         setTextColor(textPrimary())
@@ -187,10 +313,13 @@ internal fun MainActivity.openKotlinNativePreview() {
 
     val previewContainer = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(18))
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dp(18), dp(20), dp(18), dp(24))
+        clipToPadding = false
+        clipChildren = false
     }
 
-    fun renderStaticKotlinPreview() {
+    fun renderComposePreview() {
         previewContainer.removeAllViews()
         val sourceFile = when {
             activePath.endsWith(".kt") && _isInit_codeEditor() -> activePath
@@ -202,16 +331,23 @@ internal fun MainActivity.openKotlinNativePreview() {
             try { NativeCore.nativeReadFile(sourceFile) } catch (_: Exception) { "" }
         }
         val shortName = sourceFile.substringAfterLast('/').ifBlank { "MainActivity.kt" }
-        titleView.text = "Kotlin Preview · $shortName"
+        titleView.text = "Compose Preview · $shortName"
 
-        val widgets = parseKotlinUiWidgets(sourceText)
-        val realCount = widgets.count { it.kind != "SECTION" }
-        statusBanner.text = "Native UI Preview (tanpa build) · $realCount widget di $shortName"
+        val (nodes, surfaceBg, cardStyle) = parseComposeNodes(sourceText)
+        val (cardBg, cardRadius, cardElev) = cardStyle
+        val realCount = nodes.count { it.kind != "Spacer" }
+        statusBanner.text = "Jetpack Compose Preview · $realCount komponen di $shortName"
+
+        if (surfaceBg != null) {
+            previewContainer.setBackgroundColor(surfaceBg)
+        } else {
+            previewContainer.setBackgroundColor(bgBase())
+        }
 
         if (realCount == 0) {
             previewContainer.addView(TextView(this).apply {
-                text = "Belum ada widget TextView / Button / EditText yang terdeteksi di $shortName.\n\n" +
-                    "Buka file Kotlin yang membangun UI (mis. MainActivity.kt), atau ketuk \"Load .dex\" untuk menjalankan bytecode native hasil compile."
+                text = "Belum ada komponen Jetpack Compose yang terdeteksi di $shortName.\n\n" +
+                    "Mendukung: Surface, Card, Text, Shadow, OutlinedTextField, TextField, Button, Checkbox, Switch, Spacer & remember mutableStateOf."
                 textSize = 12.5f
                 setTextColor(textMuted())
                 setPadding(dp(6), dp(12), dp(6), dp(12))
@@ -219,58 +355,70 @@ internal fun MainActivity.openKotlinNativePreview() {
             return
         }
 
-        for (w in widgets) {
-            when (w.kind) {
-                "SECTION" -> {
-                    previewContainer.addView(TextView(this).apply {
-                        text = "${w.label}  (L${w.lineNum})"
-                        textSize = 10.5f
-                        typeface = monoFont
-                        setTextColor(if (isDark) Color.parseColor("#34D399") else Color.parseColor("#047857"))
-                        setPadding(dp(4), dp(12), dp(4), dp(4))
-                    })
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = if (nodes.any { it.centerAlign }) Gravity.CENTER_HORIZONTAL else Gravity.START
+            val cBg = cardBg ?: bgCard()
+            background = roundedBox(cBg, if (cardElev > 0f) Color.TRANSPARENT else borderColor(), cardRadius.toInt().coerceAtLeast(12), if (cardElev > 0f) 0 else 1)
+            if (cardElev > 0f) elevation = dp(cardElev.toInt()).toFloat()
+            setPadding(dp(20), dp(22), dp(20), dp(22))
+            clipToPadding = false
+            clipChildren = false
+        }
+
+        for (n in nodes) {
+            val view: View = when (n.kind) {
+                "Spacer" -> Space(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(n.spacerHeightDp.coerceIn(2, 64)))
                 }
-                "Button" -> {
-                    val b = Button(this).apply {
-                        text = w.label.ifBlank { "Button" }
-                        isAllCaps = false
-                        if (w.textColor != null) setTextColor(w.textColor)
-                        if (w.bgColor != null) background = roundedBox(w.bgColor, Color.TRANSPARENT, 10, 0)
-                        if (w.textSizeSp != null) textSize = w.textSizeSp.coerceIn(10f, 26f)
-                        setOnClickListener {
-                            Toast.makeText(this@openKotlinNativePreview, "Preview tap: ${w.label.ifBlank { "Button" }} (L${w.lineNum})", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    previewContainer.addView(b, lpMatchWrap(0, 4, 0, 6))
+                "OutlinedTextField", "TextField" -> EditText(this).apply {
+                    hint = n.hint.ifBlank { "Ketik di sini..." }
+                    textSize = (n.textSizeSp ?: 14f).coerceIn(10f, 22f)
+                    setTextColor(n.textColor ?: Color.parseColor("#0F172A"))
+                    setHintTextColor(Color.parseColor("#94A3B8"))
+                    background = roundedBox(Color.parseColor("#F8FAFC"), Color.parseColor("#CBD5E1"), n.cornerRadiusDp.toInt().coerceAtLeast(10), 1)
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
                 }
-                "EditText" -> {
-                    val et = EditText(this).apply {
-                        hint = w.hint.ifBlank { w.label.ifBlank { "Input teks (L${w.lineNum})" } }
-                        textSize = (w.textSizeSp ?: 13f).coerceIn(10f, 24f)
-                        setTextColor(w.textColor ?: textPrimary())
-                        setHintTextColor(textMuted())
-                        background = roundedBox(w.bgColor ?: bgCard(), borderColor(), 8, 1)
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                "Button", "OutlinedButton", "TextButton", "ElevatedButton" -> Button(this).apply {
+                    text = n.label.ifBlank { "Button" }
+                    isAllCaps = false
+                    val btnBg = n.bgColor ?: if (n.kind == "OutlinedButton" || n.kind == "TextButton") Color.TRANSPARENT else Color.parseColor("#059669")
+                    val stroke = if (n.kind == "OutlinedButton") Color.parseColor("#059669") else Color.TRANSPARENT
+                    background = roundedBox(btnBg, stroke, n.cornerRadiusDp.toInt().coerceAtLeast(10), if (n.kind == "OutlinedButton") 1 else 0)
+                    setTextColor(n.textColor ?: if (n.kind == "OutlinedButton" || n.kind == "TextButton") Color.parseColor("#059669") else Color.WHITE)
+                    if (n.textSizeSp != null) textSize = n.textSizeSp.coerceIn(11f, 24f)
+                    if (n.isBold) setTypeface(null, Typeface.BOLD)
+                    if (n.elevationDp > 0f) elevation = dp(n.elevationDp.toInt()).toFloat()
+                    setOnClickListener {
+                        Toast.makeText(this@openKotlinNativePreview, "Preview tap: ${n.label} (L${n.lineNum})", Toast.LENGTH_SHORT).show()
                     }
-                    previewContainer.addView(et, lpMatchWrap(0, 4, 0, 6))
                 }
-                else -> {
-                    val tv = TextView(this).apply {
-                        text = w.label.ifBlank { w.hint.ifBlank { "${w.kind} (L${w.lineNum})" } }
-                        textSize = (w.textSizeSp ?: 13f).coerceIn(10f, 28f)
-                        setTextColor(w.textColor ?: textPrimary())
-                        if (w.isBold) setTypeface(null, Typeface.BOLD)
-                        if (w.bgColor != null) {
-                            background = roundedBox(w.bgColor, Color.TRANSPARENT, 8, 0)
-                            setPadding(dp(10), dp(6), dp(10), dp(6))
-                        } else {
-                            setPadding(dp(4), dp(3), dp(4), dp(3))
-                        }
-                    }
-                    previewContainer.addView(tv, lpMatchWrap(0, 2, 0, 4))
+                "Checkbox" -> CheckBox(this).apply {
+                    text = n.label.ifBlank { "Checkbox" }
+                    setTextColor(n.textColor ?: Color.parseColor("#0F172A"))
+                }
+                "Switch" -> Switch(this).apply {
+                    text = n.label.ifBlank { "Switch" }
+                    setTextColor(n.textColor ?: Color.parseColor("#0F172A"))
+                }
+                else -> TextView(this).apply {
+                    text = n.label
+                    textSize = (n.textSizeSp ?: 14f).coerceIn(10f, 32f)
+                    setTextColor(n.textColor ?: Color.parseColor("#0F172A"))
+                    if (n.isBold) setTypeface(null, Typeface.BOLD)
+                    if (n.centerAlign) gravity = Gravity.CENTER
+                    if (n.shadowRadius > 0f) setShadowLayer(n.shadowRadius, n.shadowDx, n.shadowDy, n.shadowColor)
                 }
             }
+            if (n.kind == "Spacer") {
+                card.addView(view)
+            } else if (n.kind == "Text") {
+                card.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            } else {
+                card.addView(view, lpMatchWrap(0, 2, 0, 2))
+            }
         }
+        previewContainer.addView(card, lpMatchWrap(0, 4, 0, 8))
     }
 
     fun showLoadDexDialog() {
@@ -324,7 +472,7 @@ internal fun MainActivity.openKotlinNativePreview() {
             .show()
     }
 
-    val reloadChip = makeActionChip("Reload") { renderStaticKotlinPreview() }
+    val reloadChip = makeActionChip("Reload") { renderComposePreview() }
     val dexChip = makeActionChip("Load .dex", isPrimary = true) { showLoadDexDialog() }
     val closeBtn = TextView(this).apply {
         text = "×"
@@ -354,5 +502,5 @@ internal fun MainActivity.openKotlinNativePreview() {
     dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
     dialog.show()
 
-    renderStaticKotlinPreview()
+    renderComposePreview()
 }
