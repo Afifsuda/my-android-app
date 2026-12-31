@@ -96,16 +96,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class TemplateDef(
-    val id: String,
-    val title: String,
-    val badge: String,
-    val branch: String,
-    val defaultAppName: String,
-    val defaultPkg: String,
-    val defaultLoc: String,
-    val accentHex: String
-)
 
 
 // --- GithubBuildManager.kt (ekstensi MainActivity) ---
@@ -626,13 +616,13 @@ internal fun MainActivity.openGhModal() {
     ghRepoInput.setText(cfg.repo)
     ghBranchInput.setText(cfg.branch)
     ghTokenInput.setText(cfg.token)
-    if (::mcpUrlInput.isInitialized && ::mcpTokenInput.isInitialized) {
+    if (_isInit_mcpUrlInput() && _isInit_mcpTokenInput()) {
         val mcp = loadMcpConfig()
         mcpUrlInput.setText(mcp.url)
         mcpTokenInput.setText(mcp.token)
-        if (::mcpDeviceNameInput.isInitialized) mcpDeviceNameInput.setText(mcp.deviceName)
-        if (::mcpProjectIdInput.isInitialized) mcpProjectIdInput.setText(mcp.projectId)
-        if (::mcpDeviceIdLabel.isInitialized) mcpDeviceIdLabel.text = "ID Perangkat: ${mcp.deviceId}"
+        if (_isInit_mcpDeviceNameInput()) mcpDeviceNameInput.setText(mcp.deviceName)
+        if (_isInit_mcpProjectIdInput()) mcpProjectIdInput.setText(mcp.projectId)
+        if (_isInit_mcpDeviceIdLabel()) mcpDeviceIdLabel.text = "ID Perangkat: ${mcp.deviceId}"
         refreshMcpUi()
     }
     ghModalOverlay.visibility = View.VISIBLE
