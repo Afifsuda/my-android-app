@@ -32,17 +32,26 @@ jobs:
 
       - name: Convert compiled classes to preview.dex (d8)
         run: |
+          set -euo pipefail
           D8=$(find "$ANDROID_HOME/build-tools" -name d8 | sort -V | tail -n 1)
           echo "Using d8: $D8"
           mkdir -p out_dex
-          find app/build/tmp/kotlin-classes/release -name "*.class" > classes.list
-          "$D8" --min-api 26 --output out_dex $(cat classes.list)
-          mv out_dex/classes.dex out_dex/preview.dex
+          find app/build/tmp/kotlin-classes/release -name "*.class" | sort > classes.list
+          CLASS_COUNT=$(wc -l < classes.list)
+          echo "Compiling $CLASS_COUNT class files..."
+          "$D8" --release --min-api 30 --output out_dex $(cat classes.list)
+          if [ -f out_dex/classes.dex ]; then
+            mv out_dex/classes.dex out_dex/preview.dex
+          fi
           ls -lh out_dex/preview.dex
 
       - name: Publish preview.dex to release tag preview-dex-latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           gh release delete preview-dex-latest --yes --cleanup-tag || true
-          gh release create preview-dex-latest out_dex/preview.dex             --title "Preview DEX (Latest)"             --notes "Auto-generated preview.dex for KotlinRustIde InMemoryDexClassLoader"             --prerelease
+          gh release create preview-dex-latest out_dex/preview.dex \
+            --title "Preview DEX (Latest)" \
+            --notes "Auto-generated preview.dex for KotlinRustIde InMemoryDexClassLoader" \
+            --prerelease
