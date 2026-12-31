@@ -433,13 +433,16 @@ internal fun MainActivity.openKotlinNativePreview() {
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             setTextColor(if (isPrimary) Color.WHITE else if (isDark) Color.parseColor("#34D399") else Color.parseColor("#047857"))
-            background = roundedBox(
+            val ripple = if (isPrimary) Color.parseColor("#44FFFFFF") else if (isDark) Color.parseColor("#3334D399") else Color.parseColor("#2A047857")
+            background = roundedRipple(
                 if (isPrimary) Color.parseColor("#059669") else if (isDark) Color.parseColor("#1D332B") else Color.parseColor("#D1FAE5"),
                 Color.TRANSPARENT,
                 999,
-                0
+                0,
+                ripple
             )
             setPadding(dp(10), dp(5), dp(10), dp(5))
+            attachPressFeedback(this, 0.94f, 0.85f)
             setOnClickListener { onClick() }
         }
     }
@@ -488,13 +491,16 @@ internal fun MainActivity.openKotlinNativePreview() {
             "Button", "OutlinedButton", "TextButton", "ElevatedButton" -> Button(this).apply {
                 text = n.label.ifBlank { "Button" }
                 isAllCaps = false
-                val btnBg = n.bgColor ?: if (n.kind == "OutlinedButton" || n.kind == "TextButton") Color.TRANSPARENT else Color.parseColor("#059669")
+                val isGhost = n.kind == "OutlinedButton" || n.kind == "TextButton"
+                val btnBg = n.bgColor ?: if (isGhost) Color.TRANSPARENT else Color.parseColor("#059669")
                 val stroke = if (n.kind == "OutlinedButton") Color.parseColor("#059669") else Color.TRANSPARENT
-                background = roundedBox(btnBg, stroke, n.cornerRadiusDp.toInt().coerceAtLeast(10), if (n.kind == "OutlinedButton") 1 else 0)
-                setTextColor(n.textColor ?: if (n.kind == "OutlinedButton" || n.kind == "TextButton") Color.parseColor("#059669") else Color.WHITE)
+                val ripple = if (isGhost) Color.parseColor("#2A059669") else Color.parseColor("#44FFFFFF")
+                background = roundedRipple(btnBg, stroke, n.cornerRadiusDp.toInt().coerceAtLeast(10), if (n.kind == "OutlinedButton") 1 else 0, ripple)
+                setTextColor(n.textColor ?: if (isGhost) Color.parseColor("#059669") else Color.WHITE)
                 if (n.textSizeSp != null) textSize = n.textSizeSp.coerceIn(11f, 24f)
                 if (n.isBold) setTypeface(null, Typeface.BOLD)
                 if (n.elevationDp > 0f) elevation = dp(n.elevationDp.toInt()).toFloat()
+                attachPressFeedback(this, 0.96f, 0.88f)
                 setOnClickListener {
                     Toast.makeText(this@openKotlinNativePreview, "Preview tap: ${n.label} (L${n.lineNum})", Toast.LENGTH_SHORT).show()
                 }
@@ -651,8 +657,9 @@ internal fun MainActivity.openKotlinNativePreview() {
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 setTextColor(fab.textColor ?: Color.WHITE)
-                background = roundedBox(fab.bgColor ?: Color.parseColor("#059669"), Color.TRANSPARENT, 16, 0)
+                background = roundedRipple(fab.bgColor ?: Color.parseColor("#059669"), Color.TRANSPARENT, 16, 0, Color.parseColor("#44FFFFFF"))
                 elevation = dp(8).toFloat()
+                attachPressFeedback(this, 0.92f, 0.88f)
                 setOnClickListener {
                     Toast.makeText(this@openKotlinNativePreview, "FAB tap: ${fab.label} (L${fab.lineNum})", Toast.LENGTH_SHORT).show()
                 }
@@ -733,6 +740,33 @@ internal fun MainActivity.openKotlinNativePreview() {
                     val prevRaw = ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/runs?branch=$brEnc&per_page=1&_t=${System.currentTimeMillis()}")
                     JSONObject(prevRaw).optJSONArray("workflow_runs")?.optJSONObject(0)?.optLong("id", -1L) ?: -1L
                 } catch (_: Exception) { -1L }
+
+                // GitHub Actions mewajibkan build-preview-dex.yml ada di branch default (main) agar bisa dipicu via workflow_dispatch
+                val wfFile = "build-preview-dex.yml"
+                val wfPath = ".github/workflows/$wfFile"
+                if (cfg.branch != "main") {
+                    var existsOnMain = false
+                    try {
+                        ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$wfPath?ref=main")
+                        existsOnMain = true
+                    } catch (chkErr: Exception) {
+                        if (!chkErr.message.orEmpty().contains("404")) throw chkErr
+                    }
+                    if (!existsOnMain) {
+                        val wfContent = try { NativeCore.nativeReadFile(wfPath) } catch (_: Exception) { "" }
+                        if (wfContent.isNotBlank()) {
+                            uiHandler.post { statusBanner.text = "⚙ Mendaftarkan $wfPath ke branch main..." }
+                            val b64 = android.util.Base64.encodeToString(wfContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                            val putBody = JSONObject()
+                                .put("message", "chore: register $wfFile on main for workflow_dispatch")
+                                .put("content", b64)
+                                .put("branch", "main")
+                                .toString()
+                            ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/contents/$wfPath", "PUT", putBody)
+                            Thread.sleep(2000L)
+                        }
+                    }
+                }
 
                 val dispatchBody = JSONObject().put("ref", cfg.branch).toString()
                 ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/actions/workflows/build-preview-dex.yml/dispatches", "POST", dispatchBody)
@@ -830,6 +864,8 @@ internal fun MainActivity.openKotlinNativePreview() {
         textSize = 20f
         gravity = Gravity.CENTER
         setTextColor(textMuted())
+        background = roundedRipple(Color.TRANSPARENT, Color.TRANSPARENT, 999, 0)
+        attachPressFeedback(this, 0.9f, 0.75f)
         setOnClickListener { dialog.dismiss() }
     }
 
