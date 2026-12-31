@@ -96,16 +96,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class TemplateDef(
-    val id: String,
-    val title: String,
-    val badge: String,
-    val branch: String,
-    val defaultAppName: String,
-    val defaultPkg: String,
-    val defaultLoc: String,
-    val accentHex: String
-)
 
 
 // --- SafManager.kt (ekstensi MainActivity) ---
@@ -303,14 +293,14 @@ internal fun MainActivity.syncFromSafBlocking(treeUriStr: String, showToast: Boo
                             openFile(fallback)
                         } else {
                             activePath = ""
-                            if (this::codeEditor.isInitialized) {
+                            if (this_isInit_codeEditor()) {
                                 suppressWatcher = true
                                 codeEditor.setText("")
                                 suppressWatcher = false
                                 updateLineNumbers()
                             }
                         }
-                    } else if (activePath.isNotEmpty() && changedPaths.contains(activePath) && this::codeEditor.isInitialized) {
+                    } else if (activePath.isNotEmpty() && changedPaths.contains(activePath) && this_isInit_codeEditor()) {
                         val updated = NativeCore.nativeReadFile(activePath)
                         val sel = codeEditor.selectionStart.coerceIn(0, updated.length)
                         suppressWatcher = true
