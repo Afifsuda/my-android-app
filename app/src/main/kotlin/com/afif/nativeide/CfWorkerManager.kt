@@ -32,7 +32,7 @@ internal fun MainActivity.loadCfWorkerConfig(): CfWorkerConfig {
     val sp = getSharedPreferences(CF_PREFS_NAME, Context.MODE_PRIVATE)
     val acc = sp.getString("account_id", "") ?: ""
     val name = sp.getString("script_name", "") ?: ""
-    val tok = SecureTokenStore.get(this, "cf_worker_api_token")
+    val tok = SecureTokenStore.decrypt(sp.getString("cf_worker_api_token", "") ?: "")
     return CfWorkerConfig(acc, name, tok)
 }
 
@@ -41,8 +41,8 @@ internal fun MainActivity.saveCfWorkerConfig(accountId: String, scriptName: Stri
     sp.edit()
         .putString("account_id", accountId.trim())
         .putString("script_name", scriptName.trim())
+        .putString("cf_worker_api_token", SecureTokenStore.encrypt(apiToken.trim()))
         .apply()
-    SecureTokenStore.save(this, "cf_worker_api_token", apiToken.trim())
 }
 
 internal fun MainActivity.loadCfWorkerDraft(): String {
@@ -165,7 +165,7 @@ internal fun MainActivity.showCfWorkerConfigDialog() {
 
 private fun extractMultipartJsModule(rawBody: String, contentType: String): String {
     if (!contentType.lowercase().contains("multipart/")) return rawBody
-    val bMatch = Regex("boundary=\"?([^;\s\"]+)\"?", RegexOption.IGNORE_CASE).find(contentType)
+    val bMatch = Regex("boundary=\"?([^;\\s\"]+)\"?", RegexOption.IGNORE_CASE).find(contentType)
         ?: return rawBody
     val boundary = "--" + bMatch.groupValues[1]
     val parts = rawBody.split(boundary)
