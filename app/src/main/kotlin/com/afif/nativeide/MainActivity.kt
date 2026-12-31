@@ -70,6 +70,9 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -315,6 +318,34 @@ class MainActivity : Activity(), LifecycleOwner {
             setColor(fill)
             cornerRadius = dp(radiusDp).toFloat()
             if (strokeDp > 0) setStroke(dp(strokeDp), stroke)
+        }
+    }
+
+    internal fun roundedRipple(
+        fill: Int,
+        stroke: Int,
+        radiusDp: Int,
+        strokeDp: Int = 1,
+        rippleColor: Int = if (isDark) Color.parseColor("#33FFFFFF") else Color.parseColor("#240F172A")
+    ): Drawable {
+        val content = roundedBox(fill, stroke, radiusDp, strokeDp)
+        val mask = roundedBox(Color.WHITE, Color.TRANSPARENT, radiusDp, 0)
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
+    }
+
+    internal fun attachPressFeedback(view: View, pressScale: Float = 0.96f, pressAlpha: Float = 0.85f) {
+        view.isClickable = true
+        view.isFocusable = true
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().scaleX(pressScale).scaleY(pressScale).alpha(pressAlpha).setDuration(90).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start()
+                }
+            }
+            false
         }
     }
 
