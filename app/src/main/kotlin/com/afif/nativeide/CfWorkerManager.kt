@@ -291,15 +291,59 @@ internal fun MainActivity.deployCfWorkerScript() {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             conn.disconnect()
+            val uploadedBytes = script.toByteArray(Charsets.UTF_8).size
+            val parsedJson = try { JSONObject(resp) } catch (_: Exception) { null }
+            val cfSuccess = (code in 200..299) && (parsedJson?.optBoolean("success", false) == true)
             uiHandler.post {
-                if (code in 200..299) {
+                if (cfSuccess && parsedJson != null) {
                     dirtyPaths.remove(CF_WORKER_VIRTUAL_PATH)
                     renderTabs()
-                    Toast.makeText(this@deployCfWorkerScript, "Deploy ${cfg.scriptName} sukses!", Toast.LENGTH_SHORT).show()
+                    val resObj = parsedJson.optJSONObject("result")
+                    val resId = resObj?.optString("id", "").orEmpty().ifBlank { cfg.scriptName }
+                    val etag = resObj?.optString("etag", "").orEmpty().take(16)
+                    val modifiedOn = resObj?.optString("modified_on", "").orEmpty()
+                    val msgArr = parsedJson.optJSONArray("messages")
+                    val detail = buildString {
+                        append("Status CF: success = true (HTTP ").append(code).append(")\n")
+                        append("Worker: ").append(resId).append("\n")
+                        append("Ukuran: ").append(uploadedBytes).append(" bytes\n")
+                        if (etag.isNotEmpty()) append("ETag: ").append(etag).append("\n")
+                        if (modifiedOn.isNotEmpty()) append("Updated: ").append(modifiedOn)
+                        if (msgArr != null && msgArr.length() > 0) {
+                            append("\n\nCatatan CF:\n")
+                            for (i in 0 until msgArr.length().coerceAtMost(5)) {
+                                val mo = msgArr.optJSONObject(i)
+                                append("- ").append(mo?.optString("message") ?: msgArr.optString(i)).append("\n")
+                            }
+                        }
+                    }.trim()
+                    AlertDialog.Builder(this@deployCfWorkerScript)
+                        .setTitle("Deploy Dikonfirmasi CF")
+                        .setMessage(detail)
+                        .setPositiveButton("OK", null)
+                        .show()
                 } else {
+                    val errDetail = buildString {
+                        append("HTTP ").append(code)
+                        val errArr = parsedJson?.optJSONArray("errors")
+                        if (errArr != null && errArr.length() > 0) {
+                            append("\n\nError Cloudflare:\n")
+                            for (i in 0 until errArr.length().coerceAtMost(8)) {
+                                val eo = errArr.optJSONObject(i)
+                                if (eo != null) {
+                                    append("[").append(eo.optInt("code")).append("] ")
+                                    append(eo.optString("message")).append("\n")
+                                } else {
+                                    append(errArr.optString(i)).append("\n")
+                                }
+                            }
+                        } else {
+                            append("\n\n").append(resp.take(1200))
+                        }
+                    }.trim()
                     AlertDialog.Builder(this@deployCfWorkerScript)
                         .setTitle("Deploy Gagal (HTTP $code)")
-                        .setMessage(resp.take(1200))
+                        .setMessage(errDetail)
                         .setPositiveButton("Tutup", null)
                         .show()
                 }
