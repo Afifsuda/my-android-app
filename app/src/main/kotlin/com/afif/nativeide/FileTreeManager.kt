@@ -96,16 +96,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class TemplateDef(
-    val id: String,
-    val title: String,
-    val badge: String,
-    val branch: String,
-    val defaultAppName: String,
-    val defaultPkg: String,
-    val defaultLoc: String,
-    val accentHex: String
-)
 
 
 // --- FileTreeManager.kt (ekstensi MainActivity) ---
