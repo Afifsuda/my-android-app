@@ -96,16 +96,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class TemplateDef(
-    val id: String,
-    val title: String,
-    val badge: String,
-    val branch: String,
-    val defaultAppName: String,
-    val defaultPkg: String,
-    val defaultLoc: String,
-    val accentHex: String
-)
 
 
 // --- McpBridge.kt (ekstensi MainActivity) ---
@@ -161,9 +151,9 @@ internal fun MainActivity.saveMcpConfig(url: String, token: String, deviceName: 
 }
 
 internal fun MainActivity.refreshMcpUi() {
-    if (!::mcpToggleBtn.isInitialized || !::mcpStatusLabel.isInitialized) return
+    if (!_isInit_mcpToggleBtn() || !_isInit_mcpStatusLabel()) return
     mcpStatusLabel.text = "Status: $mcpStatusText"
-    if (::mcpOnlineLabel.isInitialized) {
+    if (_isInit_mcpOnlineLabel()) {
         mcpOnlineLabel.text = "Online: $mcpOnlineText"
     }
     if (mcpPollingActive) {
@@ -235,7 +225,7 @@ internal fun MainActivity.applyMcpEditorUiRefresh(paths: List<String>) {
     uiHandler.post {
         for (p in paths) {
             dirtyPaths.remove(p)
-            if (activePath == p && ::codeEditor.isInitialized) {
+            if (activePath == p && _isInit_codeEditor()) {
                 val refreshed = NativeCore.nativeReadFile(p)
                 suppressWatcher = true
                 codeEditor.setText(refreshed)
@@ -273,7 +263,7 @@ internal fun MainActivity.restoreMcpSnapshot(snap: McpUndoSnapshot): Pair<Boolea
         }
         for (p in restoredPaths) {
             dirtyPaths.remove(p)
-            if (activePath == p && ::codeEditor.isInitialized) {
+            if (activePath == p && _isInit_codeEditor()) {
                 val c = NativeCore.nativeReadFile(p)
                 suppressWatcher = true
                 codeEditor.setText(c)
@@ -389,7 +379,7 @@ internal fun MainActivity.executeMcpTool(name: String, args: JSONObject): Pair<B
                     for (p in incomingPaths) {
                         ensureFoldersForPath(p)
                         dirtyPaths.remove(p)
-                        if (activePath == p && ::codeEditor.isInitialized) {
+                        if (activePath == p && _isInit_codeEditor()) {
                             suppressWatcher = true
                             codeEditor.setText(filesObj.optString(p, ""))
                             suppressWatcher = false
@@ -492,7 +482,7 @@ internal fun MainActivity.executeMcpTool(name: String, args: JSONObject): Pair<B
                 if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, updated)
                 uiHandler.post {
                     dirtyPaths.remove(path)
-                    if (activePath == path && ::codeEditor.isInitialized) {
+                    if (activePath == path && _isInit_codeEditor()) {
                         suppressWatcher = true
                         codeEditor.setText(updated)
                         suppressWatcher = false
@@ -526,7 +516,7 @@ internal fun MainActivity.executeMcpTool(name: String, args: JSONObject): Pair<B
                 if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, updated)
                 uiHandler.post {
                     dirtyPaths.remove(path)
-                    if (activePath == path && ::codeEditor.isInitialized) {
+                    if (activePath == path && _isInit_codeEditor()) {
                         suppressWatcher = true
                         codeEditor.setText(updated)
                         suppressWatcher = false
@@ -555,7 +545,7 @@ internal fun MainActivity.executeMcpTool(name: String, args: JSONObject): Pair<B
                 if (activeTreeUriStr.isNotEmpty()) syncSingleFileToSaf(path, updated)
                 uiHandler.post {
                     dirtyPaths.remove(path)
-                    if (activePath == path && ::codeEditor.isInitialized) {
+                    if (activePath == path && _isInit_codeEditor()) {
                         suppressWatcher = true
                         codeEditor.setText(updated)
                         suppressWatcher = false
@@ -737,7 +727,7 @@ internal fun MainActivity.executeMcpTool(name: String, args: JSONObject): Pair<B
             "open_preview" -> {
                 val reload = args.optBoolean("reload", true)
                 uiHandler.post {
-                    if (::webPreviewModal.isInitialized && webPreviewModal.visibility == View.VISIBLE && reload) {
+                    if (_isInit_webPreviewModal() && webPreviewModal.visibility == View.VISIBLE && reload) {
                         renderWebPreviewContent()
                     } else {
                         openWebLivePreview()
@@ -748,7 +738,7 @@ internal fun MainActivity.executeMcpTool(name: String, args: JSONObject): Pair<B
             "eval_preview_js" -> {
                 val code = args.optString("code", "").trim()
                 if (code.isEmpty()) return false to "Parameter code wajib diisi."
-                if (!::webPreviewView.isInitialized) return false to "Live Preview belum pernah dibuka. Jalankan open_preview dulu."
+                if (!_isInit_webPreviewView()) return false to "Live Preview belum pernah dibuka. Jalankan open_preview dulu."
                 val latch = java.util.concurrent.CountDownLatch(1)
                 var evalResult = "undefined"
                 uiHandler.post {
@@ -802,7 +792,7 @@ internal fun MainActivity.executeMcpTool(name: String, args: JSONObject): Pair<B
                 uiHandler.post {
                     ensureFoldersForPath(path)
                     dirtyPaths.remove(path)
-                    if (activePath == path && ::codeEditor.isInitialized) {
+                    if (activePath == path && _isInit_codeEditor()) {
                         suppressWatcher = true
                         codeEditor.setText(content)
                         suppressWatcher = false
@@ -952,8 +942,8 @@ internal fun MainActivity.executeMcpTool(name: String, args: JSONObject): Pair<B
                 true to "Build GitHub Actions dimulai untuk ${cfg.owner}/${cfg.repo} (${cfg.branch})."
             }
             "get_build_status" -> {
-                val title = if (::buildTitleText.isInitialized) buildTitleText.text.toString() else ""
-                val log = if (::buildLogText.isInitialized) buildLogText.text.toString() else ""
+                val title = if (_isInit_buildTitleText()) buildTitleText.text.toString() else ""
+                val log = if (_isInit_buildLogText()) buildLogText.text.toString() else ""
                 val err = lastBuildErrorText
                 val sb = StringBuilder()
                 if (title.isNotBlank()) sb.append("Status: ").append(title).append("\n")
