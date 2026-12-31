@@ -467,6 +467,43 @@ internal fun MainActivity.renderFileTree() {
         fileTreeContainer.removeAllViews()
         val tree = buildFileTreeModel()
 
+        // Item khusus selalu ada di semua template: CF Worker (worker.js)
+        val isCfActive = activePath == CF_WORKER_VIRTUAL_PATH
+        val cfRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBox(
+                if (isCfActive) (if (isDark) Color.parseColor("#3D2F16") else Color.parseColor("#FEF3C7")) else Color.TRANSPARENT,
+                if (isCfActive) Color.parseColor("#D97706") else Color.TRANSPARENT,
+                8,
+                if (isCfActive) 1 else 0
+            )
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setOnClickListener {
+                saveCurrentFile(silent = true)
+                openFile(CF_WORKER_VIRTUAL_PATH)
+                toggleExplorer()
+            }
+        }
+        val cfBadge = TextView(this).apply {
+            text = "CF"
+            textSize = 9.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBox(Color.parseColor("#D97706"), Color.TRANSPARENT, 6, 0)
+            setPadding(dp(5), dp(1), dp(5), dp(1))
+        }
+        val cfLabel = TextView(this).apply {
+            text = "worker.js"
+            textSize = 12.5f
+            setTypeface(null, if (isCfActive) Typeface.BOLD else Typeface.NORMAL)
+            setTextColor(if (isDark) Color.parseColor("#FCD34D") else Color.parseColor("#92400E"))
+            isSingleLine = true
+        }
+        cfRow.addView(cfBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(7) })
+        cfRow.addView(cfLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        fileTreeContainer.addView(cfRow, lpMatchWrap(2, 2, 2, 6))
+
     fun renderNodeChildren(node: TreeNode, depth: Int) {
         val items = node.children.values.sortedWith(
             compareBy<TreeNode>({ !it.isFolder }, { it.name.lowercase() })
