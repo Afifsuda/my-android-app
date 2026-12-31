@@ -107,6 +107,33 @@ data class TemplateDef(
     val accentHex: String
 )
 
+internal data class McpSnapshotFile(val path: String, val content: String, val existed: Boolean)
+
+internal data class McpUndoSnapshot(val id: String, val label: String, val timestamp: String, val files: List<McpSnapshotFile>)
+
+internal data class TreeNode(
+    val name: String,
+    val path: String,
+    val isFolder: Boolean,
+    val children: MutableMap<String, TreeNode> = linkedMapOf()
+)
+
+internal data class GhConfig(
+    val owner: String,
+    val repo: String,
+    val branch: String,
+    val token: String
+)
+
+internal data class McpConfig(
+    val url: String,
+    val token: String,
+    val deviceId: String,
+    val deviceName: String,
+    val projectId: String
+)
+
+
 class MainActivity : Activity(), LifecycleOwner {
     internal val lifecycleRegistry = LifecycleRegistry(this)
     override fun getLifecycle(): Lifecycle = lifecycleRegistry
@@ -119,17 +146,15 @@ class MainActivity : Activity(), LifecycleOwner {
     internal val KEY_PROJECTS = "ide_projects_v1"
     internal val KEY_MCP_CONFIG = "ide_mcp_config_v1"
     internal val KEY_MCP_DEVICE_ID = "ide_mcp_device_id_v1"
-    @Volatile private var mcpPollingActive = false
-    @Volatile private var mcpAppInForeground = true
-    @Volatile private var mcpLastActivityAt = 0L
-    @Volatile private var mcpStatusText = "Nonaktif"
-    @Volatile private var mcpOnlineText = "-"
-    @Volatile private var mcpLastSyncSeq = 0L
-    @Volatile private var mcpLastError = ""
+    @Volatile internal var mcpPollingActive = false
+    @Volatile internal var mcpAppInForeground = true
+    @Volatile internal var mcpLastActivityAt = 0L
+    @Volatile internal var mcpStatusText = "Nonaktif"
+    @Volatile internal var mcpOnlineText = "-"
+    @Volatile internal var mcpLastSyncSeq = 0L
+    @Volatile internal var mcpLastError = ""
     internal val mcpWebConsoleLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
     internal val mcpShaderLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
-    internal data class McpSnapshotFile(val path: String, val content: String, val existed: Boolean)
-    internal data class McpUndoSnapshot(val id: String, val label: String, val timestamp: String, val files: List<McpSnapshotFile>)
     internal val mcpUndoSnapshots = mutableListOf<McpUndoSnapshot>()
     internal var mcpSnapshotSeq = 0L
     internal val mcpMaxSnapshots = 10
@@ -174,7 +199,7 @@ class MainActivity : Activity(), LifecycleOwner {
     internal var lastReleaseApkUrl = ""
     internal var lastReleaseApkName = "app-release.apk"
     internal var activeTreeUriStr = ""
-    @Volatile private var isSyncingFromSaf = false
+    @Volatile internal var isSyncingFromSaf = false
     internal var uiFont: Typeface = Typeface.SANS_SERIF
     internal var monoFont: Typeface = Typeface.MONOSPACE
     internal lateinit var previewBtnWrap: FrameLayout
@@ -498,29 +523,10 @@ class MainActivity : Activity(), LifecycleOwner {
     // ==================== PERSISTENCE (SharedPreferences JSON) ====================
 
 
-    internal data class TreeNode(
-        val name: String,
-        val path: String,
-        val isFolder: Boolean,
-        val children: MutableMap<String, TreeNode> = linkedMapOf()
-    )
 
 
-    internal data class GhConfig(
-        val owner: String,
-        val repo: String,
-        val branch: String,
-        val token: String
-    )
 
 
-    internal data class McpConfig(
-        val url: String,
-        val token: String,
-        val deviceId: String,
-        val deviceName: String,
-        val projectId: String
-    )
 
 
     internal fun ensureFoldersForPath(path: String) {
@@ -1615,5 +1621,31 @@ class PreviewAndroidBridge(private val activity: Activity, private val webViewPr
             false
         }
     }
+
+
+    // Helper cek inisialisasi lateinit var untuk file ekstensi
+    internal fun _isInit_buildLogText(): Boolean = ::buildLogText.isInitialized
+    internal fun _isInit_buildTitleText(): Boolean = ::buildTitleText.isInitialized
+    internal fun _isInit_codeEditor(): Boolean = ::codeEditor.isInitialized
+    internal fun _isInit_geminiOverlay(): Boolean = ::geminiOverlay.isInitialized
+    internal fun _isInit_geminiUrlInput(): Boolean = ::geminiUrlInput.isInitialized
+    internal fun _isInit_geminiWebView(): Boolean = ::geminiWebView.isInitialized
+    internal fun _isInit_mcpDeviceIdLabel(): Boolean = ::mcpDeviceIdLabel.isInitialized
+    internal fun _isInit_mcpDeviceNameInput(): Boolean = ::mcpDeviceNameInput.isInitialized
+    internal fun _isInit_mcpOnlineLabel(): Boolean = ::mcpOnlineLabel.isInitialized
+    internal fun _isInit_mcpProjectIdInput(): Boolean = ::mcpProjectIdInput.isInitialized
+    internal fun _isInit_mcpStatusLabel(): Boolean = ::mcpStatusLabel.isInitialized
+    internal fun _isInit_mcpToggleBtn(): Boolean = ::mcpToggleBtn.isInitialized
+    internal fun _isInit_mcpTokenInput(): Boolean = ::mcpTokenInput.isInitialized
+    internal fun _isInit_mcpUrlInput(): Boolean = ::mcpUrlInput.isInitialized
+    internal fun _isInit_previewBtnWrap(): Boolean = ::previewBtnWrap.isInitialized
+    internal fun _isInit_redoIconView(): Boolean = ::redoIconView.isInitialized
+    internal fun _isInit_searchBtnWrap(): Boolean = ::searchBtnWrap.isInitialized
+    internal fun _isInit_searchIconView(): Boolean = ::searchIconView.isInitialized
+    internal fun _isInit_undoIconView(): Boolean = ::undoIconView.isInitialized
+    internal fun _isInit_webPreviewBackBtn(): Boolean = ::webPreviewBackBtn.isInitialized
+    internal fun _isInit_webPreviewModal(): Boolean = ::webPreviewModal.isInitialized
+    internal fun _isInit_webPreviewReloadBtn(): Boolean = ::webPreviewReloadBtn.isInitialized
+    internal fun _isInit_webPreviewView(): Boolean = ::webPreviewView.isInitialized
 
 }
