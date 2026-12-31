@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.cctv.app"
+    namespace = "com.example.app"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.cctv.app"
+        applicationId = "com.example.app"
         minSdk = 30
         targetSdk = 37
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
