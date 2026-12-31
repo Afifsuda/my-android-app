@@ -96,28 +96,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class TemplateDef(
-    val id: String,
-    val title: String,
-    val badge: String,
-    val branch: String,
-    val defaultAppName: String,
-    val defaultPkg: String,
-    val defaultLoc: String,
-    val accentHex: String
-)
 
 
 // --- WebPreviewManager.kt (ekstensi MainActivity) ---
 
 
 internal fun MainActivity.showWebPreviewControls() {
-    if (!::webPreviewBackBtn.isInitialized) return
+    if (!_isInit_webPreviewBackBtn()) return
     uiHandler.removeCallbacks(webPreviewAutoHideRunnable)
     webPreviewBackBtn.animate().cancel()
     webPreviewBackBtn.alpha = 1f
     webPreviewBackBtn.visibility = View.VISIBLE
-    if (::webPreviewReloadBtn.isInitialized) {
+    if (_isInit_webPreviewReloadBtn()) {
         webPreviewReloadBtn.alpha = 1f
         webPreviewReloadBtn.visibility = View.VISIBLE
     }
@@ -125,7 +115,7 @@ internal fun MainActivity.showWebPreviewControls() {
 
 internal fun MainActivity.closeWebLivePreview() {
     uiHandler.removeCallbacks(webPreviewAutoHideRunnable)
-    if (::webPreviewModal.isInitialized) {
+    if (_isInit_webPreviewModal()) {
         webPreviewModal.visibility = View.GONE
     }
     try { NativeCore.nativeStopServer() } catch (_: Throwable) {}
@@ -321,7 +311,7 @@ internal fun MainActivity.buildWebPreviewModal() {
         isClickable = true
         isFocusable = true
         setOnClickListener {
-            if (::webPreviewView.isInitialized) webPreviewView.reload()
+            if (_isInit_webPreviewView()) webPreviewView.reload()
         }
     }
     webPreviewReloadBtn.addView(
@@ -898,7 +888,7 @@ internal fun MainActivity.renderWebPreviewContent() {
 }
 
 internal fun MainActivity.openWebLivePreview() {
-    if (!::webPreviewModal.isInitialized) buildWebPreviewModal()
+    if (!_isInit_webPreviewModal()) buildWebPreviewModal()
     renderWebPreviewContent()
     webPreviewModal.visibility = View.VISIBLE
     webPreviewModal.bringToFront()
