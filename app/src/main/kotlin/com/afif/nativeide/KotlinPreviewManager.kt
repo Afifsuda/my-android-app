@@ -1061,9 +1061,7 @@ internal fun MainActivity.openKotlinNativePreview() {
             gravity = Gravity.CENTER
         }, lpMatchWrap(0, 8, 0, 6))
         previewContainer.addView(TextView(this).apply {
-            text = "Preview lokal regex dilewati agar UI yang tampil 100% bytecode Android asli dari DynamicPreview.kt.
-
-Tekan 'Build DEX' untuk compile & unduh preview.dex otomatis dari GitHub Actions, atau 'Load .dex' untuk memuat file lokal."
+            text = "Preview lokal regex dilewati agar UI yang tampil 100% bytecode Android asli dari DynamicPreview.kt.\n\nTekan 'Build DEX' untuk compile & unduh preview.dex otomatis dari GitHub Actions, atau 'Load .dex' untuk memuat file lokal."
             textSize = 12.5f
             setTextColor(textMuted())
             gravity = Gravity.CENTER
