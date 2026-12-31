@@ -762,6 +762,32 @@ class MaxHeightScrollView(context: Context, private val maxHeightPx: Int) : Scro
         val cappedHeight = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
         super.onMeasure(widthMeasureSpec, cappedHeight)
     }
+
+    // Helper cek inisialisasi lateinit var untuk file ekstensi
+    internal fun _isInit_buildLogText(): Boolean = ::buildLogText.isInitialized
+    internal fun _isInit_buildTitleText(): Boolean = ::buildTitleText.isInitialized
+    internal fun _isInit_codeEditor(): Boolean = ::codeEditor.isInitialized
+    internal fun _isInit_geminiOverlay(): Boolean = ::geminiOverlay.isInitialized
+    internal fun _isInit_geminiUrlInput(): Boolean = ::geminiUrlInput.isInitialized
+    internal fun _isInit_geminiWebView(): Boolean = ::geminiWebView.isInitialized
+    internal fun _isInit_mcpDeviceIdLabel(): Boolean = ::mcpDeviceIdLabel.isInitialized
+    internal fun _isInit_mcpDeviceNameInput(): Boolean = ::mcpDeviceNameInput.isInitialized
+    internal fun _isInit_mcpOnlineLabel(): Boolean = ::mcpOnlineLabel.isInitialized
+    internal fun _isInit_mcpProjectIdInput(): Boolean = ::mcpProjectIdInput.isInitialized
+    internal fun _isInit_mcpStatusLabel(): Boolean = ::mcpStatusLabel.isInitialized
+    internal fun _isInit_mcpToggleBtn(): Boolean = ::mcpToggleBtn.isInitialized
+    internal fun _isInit_mcpTokenInput(): Boolean = ::mcpTokenInput.isInitialized
+    internal fun _isInit_mcpUrlInput(): Boolean = ::mcpUrlInput.isInitialized
+    internal fun _isInit_previewBtnWrap(): Boolean = ::previewBtnWrap.isInitialized
+    internal fun _isInit_redoIconView(): Boolean = ::redoIconView.isInitialized
+    internal fun _isInit_searchBtnWrap(): Boolean = ::searchBtnWrap.isInitialized
+    internal fun _isInit_searchIconView(): Boolean = ::searchIconView.isInitialized
+    internal fun _isInit_undoIconView(): Boolean = ::undoIconView.isInitialized
+    internal fun _isInit_webPreviewBackBtn(): Boolean = ::webPreviewBackBtn.isInitialized
+    internal fun _isInit_webPreviewModal(): Boolean = ::webPreviewModal.isInitialized
+    internal fun _isInit_webPreviewReloadBtn(): Boolean = ::webPreviewReloadBtn.isInitialized
+    internal fun _isInit_webPreviewView(): Boolean = ::webPreviewView.isInitialized
+
 }
 
 // Bridge native untuk Live Preview template Web (1:1 dengan template web MainActivity.kt)
@@ -1623,29 +1649,5 @@ class PreviewAndroidBridge(private val activity: Activity, private val webViewPr
     }
 
 
-    // Helper cek inisialisasi lateinit var untuk file ekstensi
-    internal fun _isInit_buildLogText(): Boolean = ::buildLogText.isInitialized
-    internal fun _isInit_buildTitleText(): Boolean = ::buildTitleText.isInitialized
-    internal fun _isInit_codeEditor(): Boolean = ::codeEditor.isInitialized
-    internal fun _isInit_geminiOverlay(): Boolean = ::geminiOverlay.isInitialized
-    internal fun _isInit_geminiUrlInput(): Boolean = ::geminiUrlInput.isInitialized
-    internal fun _isInit_geminiWebView(): Boolean = ::geminiWebView.isInitialized
-    internal fun _isInit_mcpDeviceIdLabel(): Boolean = ::mcpDeviceIdLabel.isInitialized
-    internal fun _isInit_mcpDeviceNameInput(): Boolean = ::mcpDeviceNameInput.isInitialized
-    internal fun _isInit_mcpOnlineLabel(): Boolean = ::mcpOnlineLabel.isInitialized
-    internal fun _isInit_mcpProjectIdInput(): Boolean = ::mcpProjectIdInput.isInitialized
-    internal fun _isInit_mcpStatusLabel(): Boolean = ::mcpStatusLabel.isInitialized
-    internal fun _isInit_mcpToggleBtn(): Boolean = ::mcpToggleBtn.isInitialized
-    internal fun _isInit_mcpTokenInput(): Boolean = ::mcpTokenInput.isInitialized
-    internal fun _isInit_mcpUrlInput(): Boolean = ::mcpUrlInput.isInitialized
-    internal fun _isInit_previewBtnWrap(): Boolean = ::previewBtnWrap.isInitialized
-    internal fun _isInit_redoIconView(): Boolean = ::redoIconView.isInitialized
-    internal fun _isInit_searchBtnWrap(): Boolean = ::searchBtnWrap.isInitialized
-    internal fun _isInit_searchIconView(): Boolean = ::searchIconView.isInitialized
-    internal fun _isInit_undoIconView(): Boolean = ::undoIconView.isInitialized
-    internal fun _isInit_webPreviewBackBtn(): Boolean = ::webPreviewBackBtn.isInitialized
-    internal fun _isInit_webPreviewModal(): Boolean = ::webPreviewModal.isInitialized
-    internal fun _isInit_webPreviewReloadBtn(): Boolean = ::webPreviewReloadBtn.isInitialized
-    internal fun _isInit_webPreviewView(): Boolean = ::webPreviewView.isInitialized
 
 }
