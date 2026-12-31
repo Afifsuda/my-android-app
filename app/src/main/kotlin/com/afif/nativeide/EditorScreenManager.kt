@@ -96,16 +96,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class TemplateDef(
-    val id: String,
-    val title: String,
-    val badge: String,
-    val branch: String,
-    val defaultAppName: String,
-    val defaultPkg: String,
-    val defaultLoc: String,
-    val accentHex: String
-)
 
 
 // --- EditorScreenManager.kt (ekstensi MainActivity) ---
@@ -500,7 +490,7 @@ internal fun MainActivity.toolbarIconBtnRef(resId: Int, tintColor: Int, onClick:
 }
 
 internal fun MainActivity.updateHistoryIcons() {
-    if (!::undoIconView.isInitialized || !::redoIconView.isInitialized) return
+    if (!_isInit_undoIconView() || !_isInit_redoIconView()) return
     val activeColor = textBody()
     val mutedColor = if (isDark) Color.parseColor("#636E7B") else Color.parseColor("#94A3B8")
     val canUndo = NativeCore.nativeCanUndo(activePath)
@@ -545,7 +535,7 @@ internal fun MainActivity.toggleExplorer() {
 internal fun MainActivity.toggleSearch(show: Boolean) {
     isSearchOpen = show
     searchCapsule.visibility = if (show) View.VISIBLE else View.GONE
-    if (::searchBtnWrap.isInitialized && ::searchIconView.isInitialized) {
+    if (_isInit_searchBtnWrap() && _isInit_searchIconView()) {
         if (show) {
             searchBtnWrap.background = roundedBox(accentBlueSoft(), Color.TRANSPARENT, 999, 0)
             searchIconView.setColorFilter(
@@ -748,7 +738,7 @@ internal fun MainActivity.scheduleSyntaxHighlight() {
 }
 
 internal fun MainActivity.applySyntaxHighlight() {
-    if (!::codeEditor.isInitialized) return
+    if (!_isInit_codeEditor()) return
     val editable = codeEditor.text ?: return
 
     val oldSpans = editable.getSpans(0, editable.length, ForegroundColorSpan::class.java)
