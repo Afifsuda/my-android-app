@@ -293,14 +293,14 @@ internal fun MainActivity.syncFromSafBlocking(treeUriStr: String, showToast: Boo
                             openFile(fallback)
                         } else {
                             activePath = ""
-                            if (this_isInit_codeEditor()) {
+                            if (this._isInit_codeEditor()) {
                                 suppressWatcher = true
                                 codeEditor.setText("")
                                 suppressWatcher = false
                                 updateLineNumbers()
                             }
                         }
-                    } else if (activePath.isNotEmpty() && changedPaths.contains(activePath) && this_isInit_codeEditor()) {
+                    } else if (activePath.isNotEmpty() && changedPaths.contains(activePath) && this._isInit_codeEditor()) {
                         val updated = NativeCore.nativeReadFile(activePath)
                         val sel = codeEditor.selectionStart.coerceIn(0, updated.length)
                         suppressWatcher = true
