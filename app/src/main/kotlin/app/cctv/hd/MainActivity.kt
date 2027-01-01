@@ -5,9 +5,12 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.graphics.YuvImage
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Camera
 import android.media.AudioAttributes
@@ -35,10 +38,12 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStreamReader
@@ -73,11 +78,18 @@ class MainActivity : Activity() {
         private const val TARGET_BITRATE = 2_000_000
         private const val TARGET_FPS = 30
         private const val I_FRAME_INTERVAL = 1
+        private const val JPEG_QUALITY = 80
     }
 
     private enum class ScreenMode {
         SCREEN_VIEWER,
         SCREEN_SENDER
+    }
+
+    private enum class VideoCodecMode {
+        AVC,
+        HEVC,
+        JPEG
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -89,7 +101,9 @@ class MainActivity : Activity() {
     private val isViewerMicActive = AtomicBoolean(false)
     private val isSenderAudioStreaming = AtomicBoolean(false)
     private val isFlashOn = AtomicBoolean(false)
-    private val isUseHevc = AtomicBoolean(false)
+
+    @Volatile private var viewerCodecMode: VideoCodecMode = VideoCodecMode.AVC
+    @Volatile private var senderCodecMode: VideoCodecMode = VideoCodecMode.AVC
 
     // UI Root & Screens
     private lateinit var rootContainer: FrameLayout
@@ -98,6 +112,7 @@ class MainActivity : Activity() {
 
     // Viewer UI
     private lateinit var viewerVideoView: TextureView
+    private lateinit var viewerJpegView: ImageView
     private lateinit var focusIndicatorView: View
     private lateinit var micButton: FrameLayout
     private lateinit var micIcon: TextView
@@ -132,7 +147,7 @@ class MainActivity : Activity() {
     @Volatile private var viewerEchoCanceler: AcousticEchoCanceler? = null
     @Volatile private var viewerNoiseSuppressor: NoiseSuppressor? = null
 
-    // Camera & H.264 / H.265 Codec State
+    // Camera & H.264 / H.265 / JPEG Codec State
     @Volatile private var legacyCamera: Camera? = null
     @Volatile private var previewWidth = 1280
     @Volatile private var previewHeight = 720
@@ -202,6 +217,9 @@ class MainActivity : Activity() {
         enableImmersiveFullscreen()
         if (::viewerVideoView.isInitialized) {
             viewerVideoView.requestLayout()
+        }
+        if (::viewerJpegView.isInitialized) {
+            viewerJpegView.requestLayout()
         }
         if (::focusIndicatorView.isInitialized) {
             focusIndicatorView.visibility = View.GONE
@@ -292,8 +310,10 @@ class MainActivity : Activity() {
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                     viewerSurface = Surface(surface)
-                    lastCsdBytes?.let { csd ->
-                        ioExecutor.execute { configureVideoDecoder(csd) }
+                    if (viewerCodecMode != VideoCodecMode.JPEG) {
+                        lastCsdBytes?.let { csd ->
+                            ioExecutor.execute { configureVideoDecoder(csd) }
+                        }
                     }
                 }
 
@@ -322,6 +342,43 @@ class MainActivity : Activity() {
 
         viewerScreen.addView(
             viewerVideoView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
+
+        // ImageView khusus mode JPEG 80% dengan rasio 16:9
+        viewerJpegView = object : ImageView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val maxWidth = MeasureSpec.getSize(widthMeasureSpec)
+                val maxHeight = MeasureSpec.getSize(heightMeasureSpec)
+                val targetRatio = 16f / 9f
+                var width = maxWidth
+                var height = (width / targetRatio).toInt()
+                if (height > maxHeight) {
+                    height = maxHeight
+                    width = (height * targetRatio).toInt()
+                }
+                setMeasuredDimension(width, height)
+            }
+        }.apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            setOnTouchListener { view, event ->
+                if (event.action == MotionEvent.ACTION_UP && view.width > 0 && view.height > 0) {
+                    val normX = (event.x / view.width).coerceIn(0f, 1f)
+                    val normY = (event.y / view.height).coerceIn(0f, 1f)
+                    showFocusIndicator(view.left + event.x, view.top + event.y)
+                    sendControlCommand("FOCUS:${"%.3f".format(normX)},${"%.3f".format(normY)}")
+                }
+                true
+            }
+        }
+
+        viewerScreen.addView(
+            viewerJpegView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -384,7 +441,7 @@ class MainActivity : Activity() {
         }
         viewerScreen.addView(capsule, capsuleLp)
 
-        // Tombol terpisah di pojok kiri atas untuk ganti codec H.264 / H.265 secara runtime
+        // Tombol terpisah di pojok kiri atas untuk ganti mode H.264 / H.265 / JPEG secara runtime
         codecLabel = TextView(this).apply {
             text = "H.264"
             setTextColor(Color.parseColor("#334155"))
@@ -402,10 +459,23 @@ class MainActivity : Activity() {
             )
             addView(codecLabel)
             setOnClickListener {
-                val nextHevc = !isUseHevc.get()
-                isUseHevc.set(nextHevc)
-                updateCodecButtonUi(nextHevc)
-                sendControlCommand(if (nextHevc) "CODEC:HEVC" else "CODEC:AVC")
+                val nextMode = when (viewerCodecMode) {
+                    VideoCodecMode.AVC -> VideoCodecMode.HEVC
+                    VideoCodecMode.HEVC -> VideoCodecMode.JPEG
+                    VideoCodecMode.JPEG -> VideoCodecMode.AVC
+                }
+                viewerCodecMode = nextMode
+                updateCodecButtonUi(nextMode)
+                if (nextMode == VideoCodecMode.JPEG) {
+                    viewerVideoView.visibility = View.GONE
+                    viewerJpegView.visibility = View.VISIBLE
+                    releaseVideoDecoder()
+                    sendControlCommand("CODEC:JPEG")
+                } else {
+                    viewerJpegView.visibility = View.GONE
+                    viewerVideoView.visibility = View.VISIBLE
+                    sendControlCommand(if (nextMode == VideoCodecMode.HEVC) "CODEC:HEVC" else "CODEC:AVC")
+                }
             }
         }
         val codecLp = FrameLayout.LayoutParams(
@@ -592,23 +662,35 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateCodecButtonUi(useHevc: Boolean) {
-        if (useHevc) {
-            codecButton.background = createPillBackground(
-                Color.parseColor("#FF9500"),
-                Color.parseColor("#FF9500"),
-                Color.parseColor("#FF9500")
-            )
-            codecLabel.setTextColor(Color.WHITE)
-            codecLabel.text = "H.265"
-        } else {
-            codecButton.background = createPillBackground(
-                Color.WHITE,
-                Color.parseColor("#F8FAFC"),
-                Color.WHITE
-            )
-            codecLabel.setTextColor(Color.parseColor("#334155"))
-            codecLabel.text = "H.264"
+    private fun updateCodecButtonUi(mode: VideoCodecMode) {
+        when (mode) {
+            VideoCodecMode.AVC -> {
+                codecButton.background = createPillBackground(
+                    Color.WHITE,
+                    Color.parseColor("#F8FAFC"),
+                    Color.WHITE
+                )
+                codecLabel.setTextColor(Color.parseColor("#334155"))
+                codecLabel.text = "H.264"
+            }
+            VideoCodecMode.HEVC -> {
+                codecButton.background = createPillBackground(
+                    Color.parseColor("#FF9500"),
+                    Color.parseColor("#FF9500"),
+                    Color.parseColor("#FF9500")
+                )
+                codecLabel.setTextColor(Color.WHITE)
+                codecLabel.text = "H.265"
+            }
+            VideoCodecMode.JPEG -> {
+                codecButton.background = createPillBackground(
+                    Color.parseColor("#34C759"),
+                    Color.parseColor("#34C759"),
+                    Color.parseColor("#34C759")
+                )
+                codecLabel.setTextColor(Color.WHITE)
+                codecLabel.text = "JPEG 80%"
+            }
         }
     }
 
@@ -641,7 +723,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // SENDER: SERVERS (DISCOVERY, CONTROL, VIDEO H.264 / H.265)
+    // SENDER: SERVERS (DISCOVERY, CONTROL, VIDEO H.264 / H.265 / JPEG)
     // =========================================================================
 
     private fun startSenderServers() {
@@ -691,14 +773,16 @@ class MainActivity : Activity() {
                         }
                         val out = DataOutputStream(client.getOutputStream())
                         videoOutputStream = out
-                        encoderConfigBytes?.let { cfg ->
-                            try {
-                                val cfgType = if (activeSenderMime == VIDEO_MIME_HEVC) 2 else 0
-                                out.writeByte(cfgType)
-                                out.writeInt(cfg.size)
-                                out.write(cfg)
-                                out.flush()
-                            } catch (_: Exception) {
+                        if (senderCodecMode != VideoCodecMode.JPEG) {
+                            encoderConfigBytes?.let { cfg ->
+                                try {
+                                    val cfgType = if (activeSenderMime == VIDEO_MIME_HEVC) 2 else 0
+                                    out.writeByte(cfgType)
+                                    out.writeInt(cfg.size)
+                                    out.write(cfg)
+                                    out.flush()
+                                } catch (_: Exception) {
+                                }
                             }
                         }
                     }
@@ -716,8 +800,9 @@ class MainActivity : Activity() {
                 when {
                     line == "FLASH:ON" -> setSenderFlash(true)
                     line == "FLASH:OFF" -> setSenderFlash(false)
-                    line == "CODEC:HEVC" -> switchSenderCodec(VIDEO_MIME_HEVC)
-                    line == "CODEC:AVC" -> switchSenderCodec(VIDEO_MIME_AVC)
+                    line == "CODEC:HEVC" -> switchSenderCodec(VideoCodecMode.HEVC)
+                    line == "CODEC:AVC" -> switchSenderCodec(VideoCodecMode.AVC)
+                    line == "CODEC:JPEG" -> switchSenderCodec(VideoCodecMode.JPEG)
                     line.startsWith("FOCUS:") -> {
                         val parts = line.removePrefix("FOCUS:").split(",")
                         if (parts.size == 2) {
@@ -739,8 +824,17 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun switchSenderCodec(mime: String) {
-        if (activeSenderMime == mime) return
+    private fun switchSenderCodec(mode: VideoCodecMode) {
+        if (senderCodecMode == mode) return
+        senderCodecMode = mode
+        if (mode == VideoCodecMode.JPEG) {
+            videoEncodeExecutor.execute {
+                releaseVideoEncoder()
+            }
+            return
+        }
+
+        val mime = if (mode == VideoCodecMode.HEVC) VIDEO_MIME_HEVC else VIDEO_MIME_AVC
         activeSenderMime = mime
         if (!isSenderStreaming.get()) return
         videoEncodeExecutor.execute {
@@ -748,6 +842,7 @@ class MainActivity : Activity() {
                 setupVideoEncoder(previewWidth, previewHeight)
             } catch (_: Exception) {
                 if (mime == VIDEO_MIME_HEVC) {
+                    senderCodecMode = VideoCodecMode.AVC
                     activeSenderMime = VIDEO_MIME_AVC
                     try {
                         setupVideoEncoder(previewWidth, previewHeight)
@@ -804,7 +899,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // SENDER: CAMERA + H.264 / H.265 HARDWARE ENCODER
+    // SENDER: CAMERA + H.264 / H.265 HARDWARE ENCODER + JPEG 80%
     // =========================================================================
 
     private fun toggleSenderStreaming() {
@@ -879,22 +974,39 @@ class MainActivity : Activity() {
                     params.focusMode = Camera.Parameters.FOCUS_MODE_AUTO
             }
 
-            params.previewFormat = android.graphics.ImageFormat.NV21
+            params.previewFormat = ImageFormat.NV21
             cam.parameters = params
             cam.setPreviewTexture(surfaceTexture)
 
-            setupVideoEncoder(previewWidth, previewHeight)
+            if (senderCodecMode != VideoCodecMode.JPEG) {
+                setupVideoEncoder(previewWidth, previewHeight)
+            }
 
             cam.setPreviewCallback { data, _ ->
                 if (data == null || !isSenderStreaming.get()) return@setPreviewCallback
                 val copy = data.copyOf()
                 videoEncodeExecutor.execute {
-                    encodeAndSendFrame(copy, previewWidth, previewHeight)
+                    if (senderCodecMode == VideoCodecMode.JPEG) {
+                        encodeAndSendJpeg(copy, previewWidth, previewHeight)
+                    } else {
+                        encodeAndSendFrame(copy, previewWidth, previewHeight)
+                    }
                 }
             }
             cam.startPreview()
         } catch (_: Exception) {
             stopSenderStreaming()
+        }
+    }
+
+    private fun encodeAndSendJpeg(nv21: ByteArray, width: Int, height: Int) {
+        try {
+            val yuv = YuvImage(nv21, ImageFormat.NV21, width, height, null)
+            val baos = ByteArrayOutputStream()
+            yuv.compressToJpeg(Rect(0, 0, width, height), JPEG_QUALITY, baos)
+            val jpegBytes = baos.toByteArray()
+            sendVideoPacket(3, jpegBytes)
+        } catch (_: Exception) {
         }
     }
 
@@ -1092,7 +1204,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // VIEWER: DISCOVERY, CONTROL, H.264 / H.265 DECODER
+    // VIEWER: DISCOVERY, CONTROL, H.264 / H.265 / JPEG DECODER
     // =========================================================================
 
     private fun startViewerDiscoveryAndConnect() {
@@ -1153,18 +1265,35 @@ class MainActivity : Activity() {
                         while (!isDestroyedFlag.get()) {
                             val type = input.readByte().toInt()
                             val size = input.readInt()
-                            if (size <= 0 || size > 4_000_000) continue
+                            if (size <= 0 || size > 6_000_000) continue
                             val data = ByteArray(size)
                             input.readFully(data)
-                            if (type == 0 || type == 2) {
-                                activeViewerMime = if (type == 2) VIDEO_MIME_HEVC else VIDEO_MIME_AVC
-                                lastCsdBytes = data
-                                configureVideoDecoder(data)
-                            } else {
-                                if (!isDecoderConfigured) {
-                                    lastCsdBytes?.let { configureVideoDecoder(it) }
+                            when (type) {
+                                0, 2 -> {
+                                    activeViewerMime = if (type == 2) VIDEO_MIME_HEVC else VIDEO_MIME_AVC
+                                    lastCsdBytes = data
+                                    if (viewerCodecMode != VideoCodecMode.JPEG) {
+                                        configureVideoDecoder(data)
+                                    }
                                 }
-                                decodeVideoFrame(data)
+                                3 -> {
+                                    if (viewerCodecMode == VideoCodecMode.JPEG) {
+                                        val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
+                                        if (bmp != null) {
+                                            mainHandler.post {
+                                                viewerJpegView.setImageBitmap(bmp)
+                                            }
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    if (viewerCodecMode != VideoCodecMode.JPEG) {
+                                        if (!isDecoderConfigured) {
+                                            lastCsdBytes?.let { configureVideoDecoder(it) }
+                                        }
+                                        decodeVideoFrame(data)
+                                    }
+                                }
                             }
                         }
                     }
