@@ -132,7 +132,7 @@ class MainActivity : Activity() {
     @Volatile private var viewerEchoCanceler: AcousticEchoCanceler? = null
     @Volatile private var viewerNoiseSuppressor: NoiseSuppressor? = null
 
-    // Camera & H.264 Codec State
+    // Camera & H.264 / H.265 Codec State
     @Volatile private var legacyCamera: Camera? = null
     @Volatile private var previewWidth = 1280
     @Volatile private var previewHeight = 720
@@ -199,7 +199,6 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Tidak recreate Activity: cukup tata ulang rasio 16:9 dan jaga state koneksi tetap hidup
         enableImmersiveFullscreen()
         if (::viewerVideoView.isInitialized) {
             viewerVideoView.requestLayout()
@@ -293,7 +292,6 @@ class MainActivity : Activity() {
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                     viewerSurface = Surface(surface)
-                    // Jika pernah menerima SPS/PPS sebelumnya, langsung konfigurasi ulang decoder
                     lastCsdBytes?.let { csd ->
                         ioExecutor.execute { configureVideoDecoder(csd) }
                     }
@@ -311,7 +309,6 @@ class MainActivity : Activity() {
                 override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
             }
 
-            // Tap-to-Focus pada area video 16:9
             setOnTouchListener { view, event ->
                 if (event.action == MotionEvent.ACTION_UP && view.width > 0 && view.height > 0) {
                     val normX = (event.x / view.width).coerceIn(0f, 1f)
@@ -332,7 +329,6 @@ class MainActivity : Activity() {
             )
         )
 
-        // Indikator lingkaran fokus sementara
         focusIndicatorView = View(this).apply {
             visibility = View.GONE
             background = GradientDrawable().apply {
@@ -343,7 +339,6 @@ class MainActivity : Activity() {
         }
         viewerScreen.addView(focusIndicatorView, FrameLayout.LayoutParams(dp(64), dp(64)))
 
-        // Kapsul tombol Mic (toggle) & Flashlight di pojok kanan atas
         val capsule = createCapsuleContainer()
 
         micIcon = TextView(this).apply {
@@ -459,7 +454,6 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        // TextureView 1x1px aktif agar kamera legacy selalu memicu onPreviewFrame di perangkat vivo
         senderPreviewView = TextureView(this)
         senderScreen.addView(senderPreviewView, FrameLayout.LayoutParams(dp(1), dp(1)))
 
@@ -647,11 +641,10 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // SENDER: SERVERS (DISCOVERY, CONTROL, VIDEO H.264)
+    // SENDER: SERVERS (DISCOVERY, CONTROL, VIDEO H.264 / H.265)
     // =========================================================================
 
     private fun startSenderServers() {
-        // UDP Discovery Broadcast
         ioExecutor.execute {
             try {
                 DatagramSocket().use { socket ->
@@ -670,7 +663,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // TCP Control Server (Flash, Tap-to-Focus)
         ioExecutor.execute {
             try {
                 val server = ServerSocket(CONTROL_PORT)
@@ -684,7 +676,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // TCP Video H.264 Server
         ioExecutor.execute {
             try {
                 val server = ServerSocket(VIDEO_PORT)
@@ -702,7 +693,8 @@ class MainActivity : Activity() {
                         videoOutputStream = out
                         encoderConfigBytes?.let { cfg ->
                             try {
-                                out.writeByte(0)
+                                val cfgType = if (activeSenderMime == VIDEO_MIME_HEVC) 2 else 0
+                                out.writeByte(cfgType)
                                 out.writeInt(cfg.size)
                                 out.write(cfg)
                                 out.flush()
@@ -755,7 +747,6 @@ class MainActivity : Activity() {
             try {
                 setupVideoEncoder(previewWidth, previewHeight)
             } catch (_: Exception) {
-                // Jika perangkat tidak mendukung H.265 encoder, otomatis balik ke H.264
                 if (mime == VIDEO_MIME_HEVC) {
                     activeSenderMime = VIDEO_MIME_AVC
                     try {
@@ -813,7 +804,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // SENDER: CAMERA + H.264 HARDWARE ENCODER
+    // SENDER: CAMERA + H.264 / H.265 HARDWARE ENCODER
     // =========================================================================
 
     private fun toggleSenderStreaming() {
@@ -869,7 +860,6 @@ class MainActivity : Activity() {
                 params.setPreviewSize(previewWidth, previewHeight)
             }
 
-            // FPS dinamis agar saat malam/gelap shutter bisa melambat
             val fpsRanges = params.supportedPreviewFpsRange
             val dynamicRange = fpsRanges
                 .filter { it[1] >= 24000 }
@@ -1102,7 +1092,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // VIEWER: DISCOVERY, CONTROL, H.264 DECODER
+    // VIEWER: DISCOVERY, CONTROL, H.264 / H.265 DECODER
     // =========================================================================
 
     private fun startViewerDiscoveryAndConnect() {
@@ -1110,17 +1100,17 @@ class MainActivity : Activity() {
             try {
                 val socket = DatagramSocket(DISCOVERY_PORT)
                 discoverySocket = socket
-                        val out = DataOutputStream(client.getOutputStream())
-                        videoOutputStream = out
-                        encoderConfigBytes?.let { cfg ->
-                            try {
-                                val cfgType = if (activeSenderMime == VIDEO_MIME_HEVC) 2 else 0
-                                out.writeByte(cfgType)
-                                out.writeInt(cfg.size)
-                                out.write(cfg)
-                                out.flush()
-                            } catch (_: Exception) {
-                            }
+                val buffer = ByteArray(256)
+                val packet = DatagramPacket(buffer, buffer.size)
+                while (!isDestroyedFlag.get()) {
+                    socket.receive(packet)
+                    val msg = String(packet.data, packet.offset, packet.length).trim()
+                    if (msg == DISCOVERY_MSG) {
+                        val addr = packet.address
+                        if (senderAddress == null || senderAddress != addr) {
+                            senderAddress = addr
+                            connectViewerControl(addr)
+                            connectViewerVideo(addr)
                         }
                     }
                 }
@@ -1344,7 +1334,6 @@ class MainActivity : Activity() {
                 val packet = DatagramPacket(buffer, buffer.size)
                 while (!isDestroyedFlag.get()) {
                     socket.receive(packet)
-                    // Saat mic Viewer aktif, speaker Viewer di-mute agar tidak dengung/feedback
                     if (!isViewerMicActive.get()) {
                         track.write(packet.data, packet.offset, packet.length)
                     }
