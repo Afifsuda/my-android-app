@@ -790,13 +790,20 @@ class MainActivity : Activity() {
                     ?: params.previewSize
                 params.setPreviewSize(chosenSize.width, chosenSize.height)
 
-                // Set target FPS kamera ke 30fps (nilai dalam skala 1000 di Camera API)
-                val targetFps = 30000
+                // Gunakan rentang FPS dinamis (mis. 10-30fps atau 15-30fps) agar saat malam
+                // kamera bisa menurunkan shutter speed dan gambar tetap terang seperti kamera bawaan.
+                val targetMaxFps = 30000
                 val bestFpsRange = params.supportedPreviewFpsRange
-                    ?.filter { it[0] <= targetFps && it[1] >= targetFps }
-                    ?.minByOrNull { it[1] - it[0] }
+                    ?.filter { it[1] >= targetMaxFps }
+                    ?.minByOrNull { it[0] }
+                    ?: params.supportedPreviewFpsRange?.maxByOrNull { it[1] }
                 if (bestFpsRange != null) {
                     params.setPreviewFpsRange(bestFpsRange[0], bestFpsRange[1])
+                }
+
+                // Aktifkan exposure compensation sedikit positif (+1 stop) jika didukung agar lebih terang
+                if (params.maxExposureCompensation > 0) {
+                    params.exposureCompensation = minOf(1, params.maxExposureCompensation)
                 }
 
                 if (isFlashOn) {
