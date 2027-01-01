@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Camera
@@ -19,11 +20,14 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -63,8 +67,8 @@ class MainActivity : Activity() {
 
         private const val DISCOVERY_MSG = "CCTV_SENDER_HERE"
 
-        // Konfigurasi audio Push-to-Talk (PCM 16kHz 16-bit mono)
-        private const val SAMPLE_RATE = 16000
+        // Konfigurasi audio High Quality (PCM 48kHz 16-bit mono)
+        private const val SAMPLE_RATE = 48000
         private const val REQ_PERMISSIONS = 101
     }
 
@@ -77,6 +81,7 @@ class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var viewerScreen: FrameLayout
     private lateinit var viewerVideoView: TextureView
+    private lateinit var focusIndicatorView: View
     private lateinit var viewerButtonContainer: FrameLayout
     private lateinit var micBtn: FrameLayout
     private lateinit var flashBtn: FrameLayout
@@ -92,6 +97,9 @@ class MainActivity : Activity() {
     private var isFlashOn = false
     private var isMicTalking = false
     private var isSenderStreaming = false
+
+    // Flag anti-dengung (half-duplex otomatis saat mic Viewer aktif)
+    private val isViewerMicActiveOnSender = AtomicBoolean(false)
 
     // Koneksi jaringan lokal
     @Volatile
@@ -328,6 +336,17 @@ class MainActivity : Activity() {
 
                 override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
             }
+
+            // Tap-to-Focus: sentuh titik mana pun di video untuk memfokuskan kamera Sender
+            setOnTouchListener { v, event ->
+                if (event.action == MotionEvent.ACTION_UP && v.width > 0 && v.height > 0) {
+                    val normX = (event.x / v.width).coerceIn(0f, 1f)
+                    val normY = (event.y / v.height).coerceIn(0f, 1f)
+                    showFocusIndicator(v.x + event.x, v.y + event.y)
+                    sendControlCommand(String.format("FOCUS:%.3f,%.3f", normX, normY))
+                }
+                true
+            }
         }
         viewerScreen.addView(
             viewerVideoView,
@@ -336,6 +355,20 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 Gravity.CENTER
             )
+        )
+
+        // Indikator lingkaran Tap-to-Focus
+        focusIndicatorView = View(this).apply {
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(2), Color.parseColor("#FFD60A"))
+            }
+        }
+        viewerScreen.addView(
+            focusIndicatorView,
+            FrameLayout.LayoutParams(dp(56), dp(56))
         )
 
         // #viewer-button (Capsule UI di pojok kanan atas)
@@ -384,6 +417,26 @@ class MainActivity : Activity() {
             rightMargin = dp(16)
         }
         viewerScreen.addView(viewerButtonContainer, btnLp)
+    }
+
+    private fun showFocusIndicator(rawX: Float, rawY: Float) {
+        val size = dp(56)
+        focusIndicatorView.x = rawX - size / 2f
+        focusIndicatorView.y = rawY - size / 2f
+        focusIndicatorView.visibility = View.VISIBLE
+        focusIndicatorView.alpha = 1f
+        focusIndicatorView.scaleX = 1.25f
+        focusIndicatorView.scaleY = 1.25f
+        focusIndicatorView.animate().cancel()
+        focusIndicatorView.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(0f)
+            .setDuration(700)
+            .withEndAction {
+                focusIndicatorView.visibility = View.GONE
+            }
+            .start()
     }
 
     // ==================== BUILD UI: SCREEN_SENDER ====================
@@ -599,7 +652,7 @@ class MainActivity : Activity() {
             }
         }
 
-        // 2. TCP Control Server (menerima perintah FLASH:ON / FLASH:OFF dari Viewer)
+        // 2. TCP Control Server (menerima perintah FLASH, FOCUS, MIC dari Viewer)
         ioExecutor.execute {
             try {
                 val server = ServerSocket(CONTROL_PORT)
@@ -612,7 +665,7 @@ class MainActivity : Activity() {
             }
         }
 
-        // 3. UDP Audio Receiver (menerima suara Push-to-Talk dari Viewer)
+        // 3. UDP Audio Receiver (menerima suara dari Viewer)
         ioExecutor.execute {
             try {
                 val socket = DatagramSocket(AUDIO_PORT)
@@ -625,7 +678,7 @@ class MainActivity : Activity() {
                 val track = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -651,6 +704,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }
+
         // 4. TCP Video Server (mengirim stream H.264 ke Viewer saat streaming aktif)
         ioExecutor.execute {
             try {
@@ -678,10 +732,22 @@ class MainActivity : Activity() {
             viewerAddress = client.inetAddress
             val reader = BufferedReader(InputStreamReader(client.getInputStream()))
             while (!isDestroyedFlag.get()) {
-                val cmd = reader.readLine() ?: break
-                when (cmd.trim()) {
-                    "FLASH:ON" -> setSenderFlash(true)
-                    "FLASH:OFF" -> setSenderFlash(false)
+                val cmd = reader.readLine()?.trim() ?: break
+                when {
+                    cmd == "FLASH:ON" -> setSenderFlash(true)
+                    cmd == "FLASH:OFF" -> setSenderFlash(false)
+                    cmd == "MIC:ON" -> isViewerMicActiveOnSender.set(true)
+                    cmd == "MIC:OFF" -> isViewerMicActiveOnSender.set(false)
+                    cmd.startsWith("FOCUS:") -> {
+                        val parts = cmd.removePrefix("FOCUS:").split(",")
+                        if (parts.size == 2) {
+                            val nx = parts[0].toFloatOrNull()
+                            val ny = parts[1].toFloatOrNull()
+                            if (nx != null && ny != null) {
+                                focusSenderCamera(nx, ny)
+                            }
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -690,6 +756,39 @@ class MainActivity : Activity() {
                 client.close()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun focusSenderCamera(normX: Float, normY: Float) {
+        val cam = legacyCamera ?: return
+        try {
+            val params = cam.parameters
+            // Konversi koordinat normalisasi [0..1] ke sistem koordinat kamera [-1000..1000]
+            val cx = (normX * 2000f - 1000f).toInt().coerceIn(-1000, 1000)
+            val cy = (normY * 2000f - 1000f).toInt().coerceIn(-1000, 1000)
+            val half = 120
+            val rect = Rect(
+                (cx - half).coerceIn(-1000, 1000),
+                (cy - half).coerceIn(-1000, 1000),
+                (cx + half).coerceIn(-1000, 1000),
+                (cy + half).coerceIn(-1000, 1000)
+            )
+            val area = Camera.Area(rect, 1000)
+
+            if (params.maxNumFocusAreas > 0) {
+                params.focusAreas = listOf(area)
+            }
+            if (params.maxNumMeteringAreas > 0) {
+                params.meteringAreas = listOf(area)
+            }
+            if (params.supportedFocusModes?.contains(Camera.Parameters.FOCUS_MODE_AUTO) == true) {
+                params.focusMode = Camera.Parameters.FOCUS_MODE_AUTO
+            }
+            cam.cancelAutoFocus()
+            cam.parameters = params
+            cam.autoFocus { _, _ -> }
+        } catch (_: Exception) {
         }
     }
 
@@ -780,6 +879,19 @@ class MainActivity : Activity() {
                 val params = cam.parameters
                 params.previewFormat = ImageFormat.NV21
 
+                // Aktifkan autofocus kontinu untuk video agar tidak blur saat pertama dibuka
+                val focusModes = params.supportedFocusModes
+                if (focusModes != null) {
+                    when {
+                        focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) ->
+                            params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+                        focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) ->
+                            params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                        focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO) ->
+                            params.focusMode = Camera.Parameters.FOCUS_MODE_AUTO
+                    }
+                }
+
                 // Prioritaskan 720p (1280x720), lalu ukuran 16:9 lain maksimal 1280px agar HP tetap dingin
                 val supportedSizes = params.supportedPreviewSizes
                 val targetRatio = 16f / 9f
@@ -790,8 +902,7 @@ class MainActivity : Activity() {
                     ?: params.previewSize
                 params.setPreviewSize(chosenSize.width, chosenSize.height)
 
-                // Gunakan rentang FPS dinamis (mis. 10-30fps atau 15-30fps) agar saat malam
-                // kamera bisa menurunkan shutter speed dan gambar tetap terang seperti kamera bawaan.
+                // Rentang FPS dinamis (mis. 10-30fps atau 15-30fps) agar saat malam tetap terang
                 val targetMaxFps = 30000
                 val bestFpsRange = params.supportedPreviewFpsRange
                     ?.filter { it[1] >= targetMaxFps }
@@ -801,7 +912,7 @@ class MainActivity : Activity() {
                     params.setPreviewFpsRange(bestFpsRange[0], bestFpsRange[1])
                 }
 
-                // Aktifkan exposure compensation sedikit positif (+1 stop) jika didukung agar lebih terang
+                // Aktifkan exposure compensation sedikit positif (+1 stop) jika didukung
                 if (params.maxExposureCompensation > 0) {
                     params.exposureCompensation = minOf(1, params.maxExposureCompensation)
                 }
@@ -970,22 +1081,25 @@ class MainActivity : Activity() {
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                val bufSize = maxOf(minBuf, 2048)
+                val bufSize = maxOf(minBuf, 4096)
                 val recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     bufSize
                 )
                 senderAudioRecord = recorder
+                attachAudioEffects(recorder.audioSessionId)
+
                 DatagramSocket().use { udpSocket ->
-                    val buffer = ByteArray(1024)
+                    val buffer = ByteArray(1400)
                     recorder.startRecording()
                     while (isSenderAudioStreaming.get() && isSenderStreaming && !isDestroyedFlag.get()) {
                         val read = recorder.read(buffer, 0, buffer.size)
                         val target = viewerAddress
-                        if (read > 0 && target != null) {
+                        // Jangan kirim audio dari Sender saat mic Viewer sedang menyala (anti dengung)
+                        if (read > 0 && target != null && !isViewerMicActiveOnSender.get()) {
                             val packet = DatagramPacket(buffer, read, target, SENDER_AUDIO_PORT)
                             udpSocket.send(packet)
                         }
@@ -1008,10 +1122,25 @@ class MainActivity : Activity() {
         isSenderAudioStreaming.set(false)
     }
 
+    private fun attachAudioEffects(audioSessionId: Int) {
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                AcousticEchoCanceler.create(audioSessionId)?.enabled = true
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                NoiseSuppressor.create(audioSessionId)?.enabled = true
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     // ==================== VIEWER: DISCOVERY, SIGNALING, AUDIO, VIDEO ====================
 
     private fun startViewerDiscoveryAndConnect() {
-        // Receiver audio dari Sender (diputar terus selama streaming aktif)
+        // Receiver audio dari Sender (diputar terus, otomatis mute saat mic Viewer menyala)
         ioExecutor.execute {
             try {
                 val socket = DatagramSocket(null).apply {
@@ -1027,7 +1156,7 @@ class MainActivity : Activity() {
                 val track = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -1048,7 +1177,10 @@ class MainActivity : Activity() {
                 while (!isDestroyedFlag.get()) {
                     val packet = DatagramPacket(buffer, buffer.size)
                     socket.receive(packet)
-                    track.write(packet.data, 0, packet.length)
+                    // Mute speaker Viewer saat mic Viewer aktif agar tidak dengung / feedback loop
+                    if (!isMicTalking) {
+                        track.write(packet.data, 0, packet.length)
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -1189,6 +1321,7 @@ class MainActivity : Activity() {
 
         isMicTalking = true
         updateMicButtonUi(true)
+        sendControlCommand("MIC:ON")
 
         ioExecutor.execute {
             val target = senderAddress ?: return@execute
@@ -1198,17 +1331,19 @@ class MainActivity : Activity() {
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                val bufSize = maxOf(minBuf, 2048)
+                val bufSize = maxOf(minBuf, 4096)
                 val recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     bufSize
                 )
                 audioRecord = recorder
+                attachAudioEffects(recorder.audioSessionId)
+
                 DatagramSocket().use { udpSocket ->
-                    val buffer = ByteArray(1024)
+                    val buffer = ByteArray(1400)
                     recorder.startRecording()
                     while (isMicTalking && !isDestroyedFlag.get()) {
                         val read = recorder.read(buffer, 0, buffer.size)
@@ -1233,6 +1368,7 @@ class MainActivity : Activity() {
     private fun stopPushToTalk() {
         isMicTalking = false
         updateMicButtonUi(false)
+        sendControlCommand("MIC:OFF")
     }
 
     // ==================== CLEANUP ====================
