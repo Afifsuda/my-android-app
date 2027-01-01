@@ -297,12 +297,6 @@ class MainActivity : Activity() {
         viewerButtonContainer = FrameLayout(this)
         val capsule = createCapsuleContainer()
 
-        // Tombol Mic (Push to Talk)
-        micBtn = createCircleButton("MIC").apply {
-            setOnTouchListener { _, event ->
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        startPushToTalk()
         // Tombol Mic (Toggle On / Off sekali pencet)
         micBtn = createCircleButton("MIC").apply {
             setOnClickListener {
@@ -822,6 +816,16 @@ class MainActivity : Activity() {
         isSendingFrame.set(false)
         stopSenderAudioStream()
         mainHandler.post {
+            updateSenderButtonUi(false)
+        }
+        try {
+            legacyCamera?.stopPreview()
+            legacyCamera?.release()
+        } catch (_: Exception) {
+        }
+        legacyCamera = null
+    }
+
     private fun startSenderAudioStream() {
         if (!isSenderAudioStreaming.compareAndSet(false, true)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
