@@ -177,7 +177,6 @@ class MainActivity : Activity() {
     @Volatile private var videoDecoder: MediaCodec? = null
     @Volatile private var isDecoderConfigured = false
     private var encoderStartTimeNs = 0L
-    private var offscreenSurfaceTexture: SurfaceTexture? = null
 
     private val currentMode: ScreenMode
         get() {
@@ -1048,11 +1047,22 @@ class MainActivity : Activity() {
         startKeepAliveService()
         startSenderAudioStream()
 
-        // Gunakan offscreen SurfaceTexture(0) agar kamera tetap kirim frame saat layar mati
-        val st = offscreenSurfaceTexture ?: SurfaceTexture(0).also {
-            offscreenSurfaceTexture = it
+        // Kembali menggunakan SurfaceTexture dari senderPreviewView agar tidak patah-patah
+        val st = senderPreviewView.surfaceTexture
+        if (st != null) {
+            openAndStartCamera(st)
+        } else {
+            senderPreviewView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                    if (isSenderStreaming.get() && legacyCamera == null) {
+                        openAndStartCamera(surface)
+                    }
+                }
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+            }
         }
-        openAndStartCamera(st)
     }
 
     private fun openAndStartCamera(surfaceTexture: SurfaceTexture) {
@@ -1245,11 +1255,6 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
         legacyCamera = null
-        try {
-            offscreenSurfaceTexture?.release()
-        } catch (_: Exception) {
-        }
-        offscreenSurfaceTexture = null
     }
 
     // =========================================================================
