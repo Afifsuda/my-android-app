@@ -68,7 +68,8 @@ class MainActivity : Activity() {
 
         // 48kHz sesuai laju sampel output perangkat
         private const val SAMPLE_RATE = 48000
-        private const val VIDEO_MIME = MediaFormat.MIMETYPE_VIDEO_AVC
+        private const val VIDEO_MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC
+        private const val VIDEO_MIME_HEVC = MediaFormat.MIMETYPE_VIDEO_HEVC
         private const val TARGET_BITRATE = 2_000_000
         private const val TARGET_FPS = 30
         private const val I_FRAME_INTERVAL = 1
@@ -88,6 +89,7 @@ class MainActivity : Activity() {
     private val isViewerMicActive = AtomicBoolean(false)
     private val isSenderAudioStreaming = AtomicBoolean(false)
     private val isFlashOn = AtomicBoolean(false)
+    private val isUseHevc = AtomicBoolean(false)
 
     // UI Root & Screens
     private lateinit var rootContainer: FrameLayout
@@ -101,6 +103,8 @@ class MainActivity : Activity() {
     private lateinit var micIcon: TextView
     private lateinit var flashButton: FrameLayout
     private lateinit var flashIcon: TextView
+    private lateinit var codecButton: LinearLayout
+    private lateinit var codecLabel: TextView
 
     // Sender UI
     private lateinit var senderPreviewView: TextureView
@@ -135,6 +139,8 @@ class MainActivity : Activity() {
     @Volatile private var videoEncoder: MediaCodec? = null
     @Volatile private var encoderConfigBytes: ByteArray? = null
     @Volatile private var lastCsdBytes: ByteArray? = null
+    @Volatile private var activeSenderMime: String = VIDEO_MIME_AVC
+    @Volatile private var activeViewerMime: String = VIDEO_MIME_AVC
     @Volatile private var viewerSurface: Surface? = null
     @Volatile private var videoDecoder: MediaCodec? = null
     @Volatile private var isDecoderConfigured = false
@@ -382,6 +388,40 @@ class MainActivity : Activity() {
             rightMargin = dp(20)
         }
         viewerScreen.addView(capsule, capsuleLp)
+
+        // Tombol terpisah di pojok kiri atas untuk ganti codec H.264 / H.265 secara runtime
+        codecLabel = TextView(this).apply {
+            text = "H.264"
+            setTextColor(Color.parseColor("#334155"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+        }
+        codecButton = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = createPillBackground(
+                Color.WHITE,
+                Color.parseColor("#F8FAFC"),
+                Color.WHITE
+            )
+            addView(codecLabel)
+            setOnClickListener {
+                val nextHevc = !isUseHevc.get()
+                isUseHevc.set(nextHevc)
+                updateCodecButtonUi(nextHevc)
+                sendControlCommand(if (nextHevc) "CODEC:HEVC" else "CODEC:AVC")
+            }
+        }
+        val codecLp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply {
+            topMargin = dp(20)
+            leftMargin = dp(20)
+        }
+        viewerScreen.addView(codecButton, codecLp)
     }
 
     private fun showFocusIndicator(x: Float, y: Float) {
@@ -558,6 +598,26 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateCodecButtonUi(useHevc: Boolean) {
+        if (useHevc) {
+            codecButton.background = createPillBackground(
+                Color.parseColor("#FF9500"),
+                Color.parseColor("#FF9500"),
+                Color.parseColor("#FF9500")
+            )
+            codecLabel.setTextColor(Color.WHITE)
+            codecLabel.text = "H.265"
+        } else {
+            codecButton.background = createPillBackground(
+                Color.WHITE,
+                Color.parseColor("#F8FAFC"),
+                Color.WHITE
+            )
+            codecLabel.setTextColor(Color.parseColor("#334155"))
+            codecLabel.text = "H.264"
+        }
+    }
+
     private fun updateSenderButtonUi(streaming: Boolean) {
         if (streaming) {
             senderStreamButton.background = createPillBackground(
@@ -664,6 +724,8 @@ class MainActivity : Activity() {
                 when {
                     line == "FLASH:ON" -> setSenderFlash(true)
                     line == "FLASH:OFF" -> setSenderFlash(false)
+                    line == "CODEC:HEVC" -> switchSenderCodec(VIDEO_MIME_HEVC)
+                    line == "CODEC:AVC" -> switchSenderCodec(VIDEO_MIME_AVC)
                     line.startsWith("FOCUS:") -> {
                         val parts = line.removePrefix("FOCUS:").split(",")
                         if (parts.size == 2) {
@@ -681,6 +743,26 @@ class MainActivity : Activity() {
             try {
                 client.close()
             } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun switchSenderCodec(mime: String) {
+        if (activeSenderMime == mime) return
+        activeSenderMime = mime
+        if (!isSenderStreaming.get()) return
+        videoEncodeExecutor.execute {
+            try {
+                setupVideoEncoder(previewWidth, previewHeight)
+            } catch (_: Exception) {
+                // Jika perangkat tidak mendukung H.265 encoder, otomatis balik ke H.264
+                if (mime == VIDEO_MIME_HEVC) {
+                    activeSenderMime = VIDEO_MIME_AVC
+                    try {
+                        setupVideoEncoder(previewWidth, previewHeight)
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
     }
@@ -831,7 +913,7 @@ class MainActivity : Activity() {
         encoderConfigBytes = null
         encoderStartTimeNs = System.nanoTime()
 
-        val format = MediaFormat.createVideoFormat(VIDEO_MIME, width, height).apply {
+        val format = MediaFormat.createVideoFormat(activeSenderMime, width, height).apply {
             setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
@@ -841,7 +923,7 @@ class MainActivity : Activity() {
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
         }
 
-        val codec = MediaCodec.createEncoderByType(VIDEO_MIME)
+        val codec = MediaCodec.createEncoderByType(activeSenderMime)
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         codec.start()
         videoEncoder = codec
@@ -871,12 +953,15 @@ class MainActivity : Activity() {
                     outputBuffer.get(outData)
 
                     val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    val packetType = when {
+                        isConfig && activeSenderMime == VIDEO_MIME_HEVC -> 2
+                        isConfig -> 0
+                        else -> 1
+                    }
                     if (isConfig) {
                         encoderConfigBytes = outData
-                        sendVideoPacket(0, outData)
-                    } else {
-                        sendVideoPacket(1, outData)
                     }
+                    sendVideoPacket(packetType, outData)
                 }
                 encoder.releaseOutputBuffer(outputIndex, false)
                 outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)
@@ -1025,17 +1110,17 @@ class MainActivity : Activity() {
             try {
                 val socket = DatagramSocket(DISCOVERY_PORT)
                 discoverySocket = socket
-                val buf = ByteArray(256)
-                val packet = DatagramPacket(buf, buf.size)
-                while (!isDestroyedFlag.get()) {
-                    socket.receive(packet)
-                    val msg = String(packet.data, packet.offset, packet.length)
-                    if (msg.contains(DISCOVERY_MSG)) {
-                        val newAddr = packet.address
-                        if (senderAddress == null || senderAddress != newAddr) {
-                            senderAddress = newAddr
-                            connectViewerControl(newAddr)
-                            connectViewerVideo(newAddr)
+                        val out = DataOutputStream(client.getOutputStream())
+                        videoOutputStream = out
+                        encoderConfigBytes?.let { cfg ->
+                            try {
+                                val cfgType = if (activeSenderMime == VIDEO_MIME_HEVC) 2 else 0
+                                out.writeByte(cfgType)
+                                out.writeInt(cfg.size)
+                                out.write(cfg)
+                                out.flush()
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 }
@@ -1081,7 +1166,8 @@ class MainActivity : Activity() {
                             if (size <= 0 || size > 4_000_000) continue
                             val data = ByteArray(size)
                             input.readFully(data)
-                            if (type == 0) {
+                            if (type == 0 || type == 2) {
+                                activeViewerMime = if (type == 2) VIDEO_MIME_HEVC else VIDEO_MIME_AVC
                                 lastCsdBytes = data
                                 configureVideoDecoder(data)
                             } else {
@@ -1103,10 +1189,10 @@ class MainActivity : Activity() {
         val surface = viewerSurface ?: return
         releaseVideoDecoder()
         try {
-            val format = MediaFormat.createVideoFormat(VIDEO_MIME, 1280, 720).apply {
+            val format = MediaFormat.createVideoFormat(activeViewerMime, 1280, 720).apply {
                 setByteBuffer("csd-0", ByteBuffer.wrap(csd))
             }
-            val decoder = MediaCodec.createDecoderByType(VIDEO_MIME)
+            val decoder = MediaCodec.createDecoderByType(activeViewerMime)
             decoder.configure(format, surface, null, 0)
             decoder.start()
             videoDecoder = decoder
