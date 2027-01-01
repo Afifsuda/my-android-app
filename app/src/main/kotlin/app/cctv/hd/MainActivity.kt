@@ -930,43 +930,6 @@ class MainActivity : Activity() {
         legacyCamera = null
         releaseVideoEncoder()
     }
-                        } catch (_: Exception) {
-                            synchronized(videoLock) {
-                                try {
-                                    videoOutputStream?.close()
-                                } catch (_: Exception) {
-                                }
-                                videoOutputStream = null
-                            }
-                        } finally {
-                            isSendingFrame.set(false)
-                        }
-                    }
-                }
-                cam.startPreview()
-            } catch (_: Exception) {
-                mainHandler.post {
-                    stopSenderStreaming()
-                }
-            }
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun stopSenderStreaming() {
-        isSenderStreaming = false
-        isSendingFrame.set(false)
-        stopSenderAudioStream()
-        mainHandler.post {
-            updateSenderButtonUi(false)
-        }
-        try {
-            legacyCamera?.stopPreview()
-            legacyCamera?.release()
-        } catch (_: Exception) {
-        }
-        legacyCamera = null
-    }
 
     private fun startSenderAudioStream() {
         if (!isSenderAudioStreaming.compareAndSet(false, true)) return
@@ -1181,19 +1144,6 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
         videoDecoder = null
-    }
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                    try {
-                        Thread.sleep(1000)
-                    } catch (_: Exception) {
-                        break
-                    }
-                }
-            }
-        }
     }
 
     private fun sendControlCommand(cmd: String) {
