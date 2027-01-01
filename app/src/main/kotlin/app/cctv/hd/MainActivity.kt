@@ -287,7 +287,23 @@ class MainActivity : Activity() {
         }
 
         // Wadah video H.264 16:9 di tengah layar (di-render langsung ke Surface oleh MediaCodec)
-        viewerVideoView = TextureView(this).apply {
+        viewerVideoView = object : TextureView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val maxW = View.MeasureSpec.getSize(widthMeasureSpec)
+                val maxH = View.MeasureSpec.getSize(heightMeasureSpec)
+                val targetRatio = 16f / 9f
+                val measuredW: Int
+                val measuredH: Int
+                if (maxW.toFloat() / maxH.toFloat() > targetRatio) {
+                    measuredH = maxH
+                    measuredW = (maxH * targetRatio).toInt()
+                } else {
+                    measuredW = maxW
+                    measuredH = (maxW / targetRatio).toInt()
+                }
+                setMeasuredDimension(measuredW, measuredH)
+            }
+        }.apply {
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(
                     surface: SurfaceTexture,
