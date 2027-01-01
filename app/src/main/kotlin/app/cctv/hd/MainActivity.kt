@@ -20,6 +20,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -113,6 +115,13 @@ class MainActivity : Activity() {
         super.onDestroy()
         imageExecutor.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemBars()
+        }
     }
 
     /**
@@ -506,22 +515,42 @@ class MainActivity : Activity() {
     private fun configureEdgeToEdge() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
+        }
+        hideSystemBars()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.let { controller ->
+                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
         } else {
             window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
                     View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 )
         }
     }
 
     /**
-     * Menyesuaikan posisi #viewer-button & padding #sender secara dinamis terhadap notch/safe area.
+     * Menyesuaikan posisi #viewer-button & padding #sender secara dinamis terhadap notch/cutout saja
+     * agar tidak terdorong ke bawah oleh status bar dan konsisten di portrait maupun landscape.
      */
     private fun applyDynamicInsets() {
-        val baseMargin = if (resources.configuration.screenWidthDp >= 600) dp(24) else dp(16)
+        val baseMargin = dp(16)
 
         rootLayout.setOnApplyWindowInsetsListener { _, insets ->
             val topInset: Int
@@ -529,19 +558,19 @@ class MainActivity : Activity() {
             val bottomInset: Int
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val safe = insets.getInsets(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                )
+                val safe = insets.getInsets(WindowInsets.Type.displayCutout())
                 topInset = safe.top
                 rightInset = safe.right
                 bottomInset = safe.bottom
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val cutout = insets.displayCutout
+                topInset = cutout?.safeInsetTop ?: 0
+                rightInset = cutout?.safeInsetRight ?: 0
+                bottomInset = cutout?.safeInsetBottom ?: 0
             } else {
-                @Suppress("DEPRECATION")
-                topInset = insets.systemWindowInsetTop
-                @Suppress("DEPRECATION")
-                rightInset = insets.systemWindowInsetRight
-                @Suppress("DEPRECATION")
-                bottomInset = insets.systemWindowInsetBottom
+                topInset = 0
+                rightInset = 0
+                bottomInset = 0
             }
 
             val lp = viewerButtonContainer.layoutParams as FrameLayout.LayoutParams
