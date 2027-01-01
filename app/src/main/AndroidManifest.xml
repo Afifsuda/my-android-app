@@ -6,8 +6,7 @@
     <application
         android:allowBackup="true"
         android:label="@string/app_name"
-        android:theme="@style/Theme.apphd"
-        android:usesCleartextTraffic="true"
+        android:theme="@style/Theme.apphd">
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -16,6 +15,5 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
     </application>
 </manifest>
