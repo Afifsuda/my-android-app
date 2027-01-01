@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.TextureView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -70,6 +71,8 @@ class MainActivity : Activity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newCachedThreadPool()
+    private val videoSendExecutor = Executors.newSingleThreadExecutor()
+    private val isSendingFrame = AtomicBoolean(false)
 
     // Elemen UI utama
     private lateinit var rootLayout: FrameLayout
@@ -80,6 +83,7 @@ class MainActivity : Activity() {
     private lateinit var flashBtn: FrameLayout
 
     private lateinit var senderScreen: FrameLayout
+    private lateinit var senderTextureView: TextureView
     private lateinit var senderStreamBtn: LinearLayout
     private lateinit var senderStreamLabel: TextView
 
@@ -103,7 +107,6 @@ class MainActivity : Activity() {
     // Hardware (Sender)
     @Suppress("DEPRECATION")
     private var legacyCamera: Camera? = null
-    private var cameraTexture: SurfaceTexture? = null
     private var videoOutputStream: DataOutputStream? = null
     private val videoLock = Any()
 
@@ -183,6 +186,7 @@ class MainActivity : Activity() {
         stopSenderStreaming()
         closeSocketsSafely()
         releaseAudioTrack()
+        videoSendExecutor.shutdownNow()
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -342,6 +346,15 @@ class MainActivity : Activity() {
         senderScreen = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
+
+        // Surface kecil agar hardware kamera selalu aktif mengirim preview frame
+        senderTextureView = TextureView(this).apply {
+            alpha = 0.01f
+        }
+        senderScreen.addView(
+            senderTextureView,
+            FrameLayout.LayoutParams(dp(1), dp(1), Gravity.TOP or Gravity.START)
+        )
 
         val capsule = createCapsuleContainer()
         senderStreamBtn = LinearLayout(this).apply {
@@ -636,7 +649,6 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun setSenderFlash(enable: Boolean) {
         isFlashOn = enable
-        // Jika kamera legacy sedang streaming, atur flash langsung dari parameter kamera
         val cam = legacyCamera
         if (cam != null) {
             try {
@@ -652,7 +664,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // Jika kamera sedang tertutup, gunakan CameraManager
         try {
             val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val cameraId = cm.cameraIdList.firstOrNull { id ->
@@ -684,54 +695,93 @@ class MainActivity : Activity() {
     private fun startSenderStreaming() {
         isSenderStreaming = true
         updateSenderButtonUi(true)
+
+        val surfaceTex = senderTextureView.surfaceTexture
+        if (surfaceTex != null) {
+            openAndStartCamera(surfaceTex)
+        } else {
+            senderTextureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(
+                    surface: SurfaceTexture,
+                    width: Int,
+                    height: Int
+                ) {
+                    if (isSenderStreaming && legacyCamera == null) {
+                        openAndStartCamera(surface)
+                    }
+                }
+
+                override fun onSurfaceTextureSizeChanged(
+                    surface: SurfaceTexture,
+                    width: Int,
+                    height: Int
+                ) {}
+
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openAndStartCamera(surface: SurfaceTexture) {
         ioExecutor.execute {
             try {
-                val cam = Camera.open()
+                val cam = Camera.open(Camera.CameraInfo.CAMERA_FACING_BACK)
                 legacyCamera = cam
                 val params = cam.parameters
                 params.previewFormat = ImageFormat.NV21
-                // Pilih ukuran preview sedang agar lancar di jaringan lokal
+
                 val chosenSize = params.supportedPreviewSizes
                     .filter { it.width in 640..1280 }
                     .minByOrNull { Math.abs(it.width - 800) }
                     ?: params.previewSize
                 params.setPreviewSize(chosenSize.width, chosenSize.height)
+
                 if (isFlashOn) {
                     params.flashMode = Camera.Parameters.FLASH_MODE_TORCH
                 }
                 cam.parameters = params
+                cam.setPreviewTexture(surface)
 
-                val tex = SurfaceTexture(10)
-                cameraTexture = tex
-                cam.setPreviewTexture(tex)
-
+                val frameWidth = chosenSize.width
+                val frameHeight = chosenSize.height
                 var lastSentTime = 0L
-                cam.setPreviewCallback { data, camera ->
+
+                cam.setPreviewCallback { data, _ ->
                     if (!isSenderStreaming || data == null) return@setPreviewCallback
                     val now = System.currentTimeMillis()
                     if (now - lastSentTime < 66L) return@setPreviewCallback // ~15 fps lokal
+                    if (videoOutputStream == null) return@setPreviewCallback
+                    if (!isSendingFrame.compareAndSet(false, true)) return@setPreviewCallback
+
                     lastSentTime = now
+                    val copy = data.clone()
 
-                    val out = videoOutputStream ?: return@setPreviewCallback
-                    try {
-                        val size = camera.parameters.previewSize
-                        val yuv = YuvImage(data, ImageFormat.NV21, size.width, size.height, null)
-                        val baos = ByteArrayOutputStream()
-                        yuv.compressToJpeg(Rect(0, 0, size.width, size.height), 55, baos)
-                        val jpegBytes = baos.toByteArray()
+                    // Kirim di background thread agar terhindar dari NetworkOnMainThreadException
+                    videoSendExecutor.execute {
+                        try {
+                            val out = videoOutputStream ?: return@execute
+                            val yuv = YuvImage(copy, ImageFormat.NV21, frameWidth, frameHeight, null)
+                            val baos = ByteArrayOutputStream()
+                            yuv.compressToJpeg(Rect(0, 0, frameWidth, frameHeight), 55, baos)
+                            val jpegBytes = baos.toByteArray()
 
-                        synchronized(videoLock) {
-                            out.writeInt(jpegBytes.size)
-                            out.write(jpegBytes)
-                            out.flush()
-                        }
-                    } catch (_: Exception) {
-                        synchronized(videoLock) {
-                            try {
-                                videoOutputStream?.close()
-                            } catch (_: Exception) {
+                            synchronized(videoLock) {
+                                out.writeInt(jpegBytes.size)
+                                out.write(jpegBytes)
+                                out.flush()
                             }
-                            videoOutputStream = null
+                        } catch (_: Exception) {
+                            synchronized(videoLock) {
+                                try {
+                                    videoOutputStream?.close()
+                                } catch (_: Exception) {
+                                }
+                                videoOutputStream = null
+                            }
+                        } finally {
+                            isSendingFrame.set(false)
                         }
                     }
                 }
@@ -747,6 +797,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun stopSenderStreaming() {
         isSenderStreaming = false
+        isSendingFrame.set(false)
         mainHandler.post {
             if (::senderStreamBtn.isInitialized) {
                 updateSenderButtonUi(false)
@@ -759,17 +810,11 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
         legacyCamera = null
-        try {
-            cameraTexture?.release()
-        } catch (_: Exception) {
-        }
-        cameraTexture = null
     }
 
     // ==================== VIEWER: DISCOVERY, SIGNALING, AUDIO, VIDEO ====================
 
     private fun startViewerDiscoveryAndConnect() {
-        // Dengarkan broadcast UDP dari Sender
         ioExecutor.execute {
             try {
                 val socket = DatagramSocket(null).apply {
