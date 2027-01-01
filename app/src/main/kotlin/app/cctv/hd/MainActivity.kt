@@ -1,24 +1,31 @@
 package app.cctv.hd
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
-import android.graphics.Typeface
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.graphics.YuvImage
 import android.graphics.drawable.GradientDrawable
+import android.hardware.Camera
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -26,100 +33,141 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.InputStreamReader
+import java.io.PrintWriter
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.Executors
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Port 1:1 dari index.html ke Kotlin native murni (tanpa Material 3 / Jetpack Compose).
- * Mencakup:
- * - Canvas gambar landscape 16:9 di tengah layar berlatar #000000
- * - #viewer-button di pojok kanan atas yang dinamis mengikuti safe area / display cutout
- * - Capsule UI dengan tombol Mic (Push to Talk) dan Flashlight (On/Off toggle)
- * - Layar #sender dengan tombol tunggal bergaya kapsul yang sama
- * - Long-press 600ms (toleransi geser 10px) untuk berpindah antara Viewer dan Sender
- */
 class MainActivity : Activity() {
 
+    companion object {
+        // Daftar model HP untuk masing-masing peran
+        private val VIEWER_MODELS = setOf("vivo 1901")
+        private val SENDER_MODELS = setOf("vivo 2007")
+
+        // Konfigurasi port jaringan lokal (harus di Wi-Fi / hotspot yang sama)
+        private const val DISCOVERY_PORT = 45454
+        private const val CONTROL_PORT = 45455
+        private const val AUDIO_PORT = 45456
+        private const val VIDEO_PORT = 45457
+
+        private const val DISCOVERY_MSG = "CCTV_SENDER_HERE"
+
+        // Konfigurasi audio Push-to-Talk (PCM 16kHz 16-bit mono)
+        private const val SAMPLE_RATE = 16000
+        private const val REQ_PERMISSIONS = 101
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val imageExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newCachedThreadPool()
 
+    // Elemen UI utama
     private lateinit var rootLayout: FrameLayout
-    private lateinit var viewerCanvas: FrameLayout
-    private lateinit var viewerImageView: ImageView
+    private lateinit var viewerScreen: FrameLayout
+    private lateinit var viewerVideoView: ImageView
     private lateinit var viewerButtonContainer: FrameLayout
-    private lateinit var senderScreen: FrameLayout
-
     private lateinit var micBtn: FrameLayout
-    private lateinit var micIcon: SvgIconView
     private lateinit var flashBtn: FrameLayout
-    private lateinit var flashIcon: SvgIconView
 
+    private lateinit var senderScreen: FrameLayout
     private lateinit var senderStreamBtn: LinearLayout
-    private lateinit var senderStreamIcon: SvgIconView
     private lateinit var senderStreamLabel: TextView
 
+    // State umum
+    private val isDestroyedFlag = AtomicBoolean(false)
+    private var isViewerRole = false
     private var isFlashOn = false
-    private var isStreaming = false
+    private var isMicTalking = false
+    private var isSenderStreaming = false
 
-    private val imageUrl =
-        "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1600&h=900&q=85"
+    // Koneksi jaringan lokal
+    @Volatile
+    private var senderAddress: InetAddress? = null
+    @Volatile
+    private var controlWriter: PrintWriter? = null
+    private var discoverySocket: DatagramSocket? = null
+    private var controlServerSocket: ServerSocket? = null
+    private var videoServerSocket: ServerSocket? = null
+    private var audioReceiveSocket: DatagramSocket? = null
+
+    // Hardware (Sender)
+    @Suppress("DEPRECATION")
+    private var legacyCamera: Camera? = null
+    private var cameraTexture: SurfaceTexture? = null
+    private var videoOutputStream: DataOutputStream? = null
+    private val videoLock = Any()
+
+    // Audio
+    private var audioRecord: AudioRecord? = null
+    private var audioTrack: AudioTrack? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Konfigurasi edge-to-edge agar inset safe area dapat dihitung dinamis
-        configureEdgeToEdge()
+        // Jaga layar tetap menyala selama aplikasi aktif
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        // Root layout hitam solid (#000000)
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
         }
 
-        // 1. Area Konten Utama (.bg-main)
-        viewerCanvas = createViewerCanvas()
-        rootLayout.addView(viewerCanvas)
+        // Bangun kedua layar
+        buildViewerScreen()
+        buildSenderScreen()
 
-        // 2. Capsule UI di pojok kanan atas (#viewer-button)
-        viewerButtonContainer = createViewerButton()
-        rootLayout.addView(viewerButtonContainer)
-
-        // 3. Layar #sender (default tersembunyi / View.GONE)
-        senderScreen = createSenderScreen()
-        rootLayout.addView(senderScreen)
+        rootLayout.addView(
+            viewerScreen,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        rootLayout.addView(
+            senderScreen,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
 
         setContentView(rootLayout)
 
-        // Sembunyikan system bars setelah DecorView terpasang agar tidak force close
+        // Terapkan fullscreen setelah view terpasang agar aman dari NullPointerException
         rootLayout.post {
             hideSystemBars()
         }
 
-        // Terapkan safe-area insets secara dinamis (mirip env(safe-area-inset-*))
+        // Terapkan safe-area cutout secara dinamis
         applyDynamicInsets()
 
-        // Pasang gestur long-press 600ms
-        attachLongPress(viewerCanvas, 600L) {
-            showSenderScreen()
+        // Tentukan peran berdasarkan model HP
+        isViewerRole = when {
+            isViewerDevice() -> true
+            isSenderDevice() -> false
+            else -> false
         }
-        attachLongPress(senderScreen, 600L, ignoreView = senderStreamBtn) {
+
+        if (isViewerRole) {
             showViewerScreen()
+            requestNeededPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))
+            startViewerDiscoveryAndConnect()
+        } else {
+            showSenderScreen()
+            requestNeededPermissions(
+                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+            )
+            startSenderServers()
         }
-
-        // Muat gambar landscape dari URL
-        loadLandscapeImage(imageUrl)
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        imageExecutor.shutdownNow()
-        mainHandler.removeCallbacksAndMessages(null)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -129,82 +177,125 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * Membuat tampilan .bg-main dengan ImageView rasio 16:9 fitCenter tanpa sudut melengkung.
-     */
-    private fun createViewerCanvas(): FrameLayout {
-        val container = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            isClickable = true
-        }
+    override fun onDestroy() {
+        isDestroyedFlag.set(true)
+        isMicTalking = false
+        stopSenderStreaming()
+        closeSocketsSafely()
+        releaseAudioTrack()
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }
 
-        viewerImageView = object : ImageView(this) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val maxW = MeasureSpec.getSize(widthMeasureSpec)
-                val maxH = MeasureSpec.getSize(heightMeasureSpec)
-                val aspect = 16f / 9f
+    private fun isViewerDevice(): Boolean {
+        val currentModel = Build.MODEL?.trim() ?: ""
+        return VIEWER_MODELS.any { it.equals(currentModel, ignoreCase = true) }
+    }
 
-                val measuredW: Int
-                val measuredH: Int
-                if (maxW.toFloat() / maxH.toFloat() > aspect) {
-                    // Layar lebih lebar dari 16:9 (mis. 19.3:9): ikuti tinggi, tidak di-zoom
-                    measuredH = maxH
-                    measuredW = (maxH * aspect).roundToInt()
-                } else {
-                    // Layar lebih sempit / portrait: penuhi ujung kiri-kanan layar
-                    measuredW = maxW
-                    measuredH = (maxW / aspect).roundToInt()
-                }
-                setMeasuredDimension(measuredW, measuredH)
+    private fun isSenderDevice(): Boolean {
+        val currentModel = Build.MODEL?.trim() ?: ""
+        return SENDER_MODELS.any { it.equals(currentModel, ignoreCase = true) }
+    }
+
+    private fun requestNeededPermissions(perms: Array<String>) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val missing = perms.filter {
+                checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
             }
-        }.apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "Pemandangan alam landscape"
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
+            if (missing.isNotEmpty()) {
+                requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
+            }
         }
-
-        container.addView(viewerImageView)
-        return container
     }
 
     /**
-     * Membuat wadah #viewer-button dengan Capsule UI (Mic Push-to-Talk & Flashlight Toggle).
+     * Fullscreen immersive sticky dengan fallback aman untuk semua versi Android.
      */
-    private fun createViewerButton(): FrameLayout {
-        val wrapper = FrameLayout(this).apply {
-            val lp = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
-            )
-            layoutParams = lp
-            clipToPadding = false
-            clipChildren = false
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+                window.decorView.windowInsetsController?.let { controller ->
+                    controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    controller.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    return
+                }
+            }
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+        } catch (_: Exception) {
+            // Abaikan error dekorasi window agar tidak force close
+        }
+    }
+
+    /**
+     * Menyesuaikan posisi #viewer-button hanya terhadap displayCutout (poni/kamera).
+     */
+    private fun applyDynamicInsets() {
+        rootLayout.setOnApplyWindowInsetsListener { _, insets ->
+            val baseMargin = dp(16)
+            var topCutout = 0
+            var rightCutout = 0
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                insets.displayCutout?.let { cutout ->
+                    topCutout = cutout.safeInsetTop
+                    rightCutout = cutout.safeInsetRight
+                }
+            }
+
+            (viewerButtonContainer.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.topMargin = baseMargin + topCutout
+                lp.rightMargin = baseMargin + rightCutout
+                viewerButtonContainer.layoutParams = lp
+            }
+            insets
+        }
+    }
+
+    // ==================== BUILD UI: SCREEN_VIEWER ====================
+
+    private fun buildViewerScreen() {
+        viewerScreen = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
         }
 
-        val capsule = createCapsuleLayout()
+        // Wadah video 16:9 di tengah layar (menerima frame lokal dari Sender)
+        viewerVideoView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+        }
+        viewerScreen.addView(
+            viewerVideoView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
+
+        // #viewer-button (Capsule UI di pojok kanan atas)
+        viewerButtonContainer = FrameLayout(this)
+        val capsule = createCapsuleContainer()
 
         // Tombol Mic (Push to Talk)
-        micIcon = SvgIconView(this, SvgIconView.IconType.MIC, Color.parseColor("#334155"))
-        micBtn = createCircleButton(micIcon).apply {
-            contentDescription = "Mikrofon (Tahan untuk bicara)"
-            setOnTouchListener { view, event ->
-                when (event.actionMasked) {
+        micBtn = createCircleButton("MIC").apply {
+            setOnTouchListener { _, event ->
+                when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        view.parent?.requestDisallowInterceptTouchEvent(true)
-                        setMicActive(true)
+                        startPushToTalk()
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        setMicActive(false)
+                        stopPushToTalk()
                         true
                     }
                     else -> false
@@ -212,536 +303,626 @@ class MainActivity : Activity() {
             }
         }
 
-        // Jarak antar tombol di dalam kapsul (gap: 8px)
-        val micLp = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
-            marginEnd = dp(8)
-        }
-        micBtn.layoutParams = micLp
-
-        // Tombol Flashlight (On/Off Toggle)
-        flashIcon = SvgIconView(this, SvgIconView.IconType.FLASH, Color.parseColor("#334155"))
-        flashBtn = createCircleButton(flashIcon).apply {
-            contentDescription = "Senter (On/Off)"
+        // Tombol Flashlight (Toggle On / Off ke Sender)
+        flashBtn = createCircleButton("FLASH").apply {
             setOnClickListener {
                 isFlashOn = !isFlashOn
-                updateFlashState()
+                updateFlashButtonUi(isFlashOn)
+                sendControlCommand(if (isFlashOn) "FLASH:ON" else "FLASH:OFF")
             }
         }
-        flashBtn.layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
 
-        capsule.addView(micBtn)
-        capsule.addView(flashBtn)
-        wrapper.addView(capsule)
+        capsule.addView(micBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        val spacer = View(this)
+        capsule.addView(spacer, LinearLayout.LayoutParams(dp(8), dp(1)))
+        capsule.addView(flashBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
 
-        return wrapper
+        viewerButtonContainer.addView(
+            capsule,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val btnLp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply {
+            topMargin = dp(16)
+            rightMargin = dp(16)
+        }
+        viewerScreen.addView(viewerButtonContainer, btnLp)
     }
 
-    /**
-     * Membuat layar #sender dengan satu tombol kapsul di tengah.
-     */
-    private fun createSenderScreen(): FrameLayout {
-        val screen = FrameLayout(this).apply {
+    // ==================== BUILD UI: SCREEN_SENDER ====================
+
+    private fun buildSenderScreen() {
+        senderScreen = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            visibility = View.GONE
-            isClickable = true
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            setPadding(dp(24), dp(24), dp(24), dp(24))
         }
 
-        val capsule = createCapsuleLayout()
-
+        val capsule = createCapsuleContainer()
         senderStreamBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            minimumHeight = dp(44)
             setPadding(dp(22), 0, dp(22), 0)
-            background = createPillButtonDefaultDrawable()
-            elevation = dpF(2f)
-            isClickable = true
-            isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(44)
+            background = createPillBackground(
+                topColor = Color.parseColor("#FFFFFF"),
+                bottomColor = Color.parseColor("#F8FAFC"),
+                strokeColor = Color.WHITE
             )
-        }
-
-        senderStreamIcon = SvgIconView(
-            this,
-            SvgIconView.IconType.CAMERA,
-            Color.parseColor("#334155")
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-                marginEnd = dp(10)
+            elevation = dp(2).toFloat()
+            setOnClickListener {
+                toggleSenderStreaming()
             }
         }
 
         senderStreamLabel = TextView(this).apply {
             text = "Mulai Kamera & Audio"
+            textSize = 14f
             setTextColor(Color.parseColor("#334155"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            letterSpacing = -0.01f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
-
-        senderStreamBtn.addView(senderStreamIcon)
         senderStreamBtn.addView(senderStreamLabel)
 
-        senderStreamBtn.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(100).start()
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
-                }
-            }
-            false
-        }
-
-        senderStreamBtn.setOnClickListener {
-            isStreaming = !isStreaming
-            updateSenderStreamState()
-        }
-
-        capsule.addView(senderStreamBtn)
-        capsule.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.CENTER
+        capsule.addView(
+            senderStreamBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(44)
+            )
         )
 
-        screen.addView(capsule)
-        return screen
+        senderScreen.addView(
+            capsule,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
     }
 
-    /**
-     * Membuat wadah kapsul (.capsule) dengan gradasi abu-abu lembut dan border tipis.
-     */
-    private fun createCapsuleLayout(): LinearLayout {
-        val capsuleDrawable = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(
-                Color.parseColor("#E2E8F0"),
-                Color.parseColor("#E6CBD5E1")
-            )
-        ).apply {
-            cornerRadius = dpF(9999f)
-            setStroke(dp(1), Color.parseColor("#5994A3B8"))
-        }
+    private fun showViewerScreen() {
+        viewerScreen.visibility = View.VISIBLE
+        senderScreen.visibility = View.GONE
+    }
 
+    private fun showSenderScreen() {
+        senderScreen.visibility = View.VISIBLE
+        viewerScreen.visibility = View.GONE
+    }
+
+    // ==================== STYLE HELPERS (1:1 CAPSULE UI) ====================
+
+    private fun createCapsuleContainer(): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = capsuleDrawable
-            elevation = dpF(6f)
-            clipToPadding = false
-            clipChildren = false
+            background = createPillBackground(
+                topColor = Color.parseColor("#E2E8F0"),
+                bottomColor = Color.parseColor("#E6CBD5E1"),
+                strokeColor = Color.parseColor("#5994A3B8")
+            )
+            elevation = dp(6).toFloat()
         }
     }
 
-    /**
-     * Membuat tombol bulat (.circle-btn) ukuran 36dp dengan gaya putih berbayangan halus.
-     */
-    private fun createCircleButton(iconView: View): FrameLayout {
-        val btn = FrameLayout(this).apply {
-            background = createCircleButtonDefaultDrawable()
-            elevation = dpF(2f)
-            isClickable = true
-            isFocusable = true
+    private fun createCircleButton(type: String): FrameLayout {
+        val label = TextView(this).apply {
+            text = if (type == "MIC") "🎙" else "🔦"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#334155"))
         }
-        iconView.layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
-        btn.addView(iconView)
-        return btn
+        return FrameLayout(this).apply {
+            tag = label
+            background = createPillBackground(
+                topColor = Color.parseColor("#FFFFFF"),
+                bottomColor = Color.parseColor("#F8FAFC"),
+                strokeColor = Color.WHITE
+            )
+            elevation = dp(2).toFloat()
+            addView(
+                label,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            )
+        }
     }
 
-    private fun createCircleButtonDefaultDrawable(): GradientDrawable {
+    private fun createPillBackground(
+        topColor: Int,
+        bottomColor: Int,
+        strokeColor: Int
+    ): GradientDrawable {
         return GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#FFFFFF"), Color.parseColor("#F8FAFC"))
+            intArrayOf(topColor, bottomColor)
         ).apply {
-            shape = GradientDrawable.OVAL
-            setStroke(dp(1), Color.WHITE)
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(999).toFloat()
+            setStroke(dp(1), strokeColor)
         }
     }
 
-    private fun createCircleButtonActiveDrawable(colorHex: String): GradientDrawable {
-        val color = Color.parseColor(colorHex)
-        return GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-            setStroke(dp(1), color)
-        }
-    }
-
-    private fun createPillButtonDefaultDrawable(): GradientDrawable {
-        return GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#FFFFFF"), Color.parseColor("#F8FAFC"))
-        ).apply {
-            cornerRadius = dpF(9999f)
-            setStroke(dp(1), Color.WHITE)
-        }
-    }
-
-    private fun createPillButtonActiveDrawable(colorHex: String): GradientDrawable {
-        val color = Color.parseColor(colorHex)
-        return GradientDrawable().apply {
-            cornerRadius = dpF(9999f)
-            setColor(color)
-            setStroke(dp(1), color)
-        }
-    }
-
-    private fun setMicActive(isActive: Boolean) {
-        if (isActive) {
-            micBtn.background = createCircleButtonActiveDrawable("#0F172A")
-            micIcon.setIconColor(Color.WHITE)
-            micBtn.animate().scaleX(0.94f).scaleY(0.94f).setDuration(100).start()
-            micBtn.elevation = 0f
+    private fun updateMicButtonUi(active: Boolean) {
+        val label = micBtn.tag as? TextView
+        if (active) {
+            micBtn.background = createPillBackground(
+                Color.parseColor("#0F172A"),
+                Color.parseColor("#0F172A"),
+                Color.parseColor("#0F172A")
+            )
+            micBtn.scaleX = 0.94f
+            micBtn.scaleY = 0.94f
+            label?.setTextColor(Color.WHITE)
         } else {
-            micBtn.background = createCircleButtonDefaultDrawable()
-            micIcon.setIconColor(Color.parseColor("#334155"))
-            micBtn.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
-            micBtn.elevation = dpF(2f)
+            micBtn.background = createPillBackground(
+                Color.parseColor("#FFFFFF"),
+                Color.parseColor("#F8FAFC"),
+                Color.WHITE
+            )
+            micBtn.scaleX = 1f
+            micBtn.scaleY = 1f
+            label?.setTextColor(Color.parseColor("#334155"))
         }
     }
 
-    private fun updateFlashState() {
-        if (isFlashOn) {
-            flashBtn.background = createCircleButtonActiveDrawable("#007AFF")
-            flashIcon.setIconColor(Color.WHITE)
-            flashBtn.elevation = dpF(2f)
+    private fun updateFlashButtonUi(on: Boolean) {
+        val label = flashBtn.tag as? TextView
+        if (on) {
+            flashBtn.background = createPillBackground(
+                Color.parseColor("#007AFF"),
+                Color.parseColor("#007AFF"),
+                Color.parseColor("#007AFF")
+            )
+            label?.setTextColor(Color.WHITE)
         } else {
-            flashBtn.background = createCircleButtonDefaultDrawable()
-            flashIcon.setIconColor(Color.parseColor("#334155"))
-            flashBtn.elevation = dpF(2f)
+            flashBtn.background = createPillBackground(
+                Color.parseColor("#FFFFFF"),
+                Color.parseColor("#F8FAFC"),
+                Color.WHITE
+            )
+            label?.setTextColor(Color.parseColor("#334155"))
         }
     }
 
-    private fun updateSenderStreamState() {
-        if (isStreaming) {
-            senderStreamBtn.background = createPillButtonActiveDrawable("#007AFF")
-            senderStreamIcon.setIconColor(Color.WHITE)
+    private fun updateSenderButtonUi(streaming: Boolean) {
+        if (streaming) {
+            senderStreamBtn.background = createPillBackground(
+                Color.parseColor("#007AFF"),
+                Color.parseColor("#007AFF"),
+                Color.parseColor("#007AFF")
+            )
             senderStreamLabel.setTextColor(Color.WHITE)
             senderStreamLabel.text = "Hentikan Kamera & Audio"
         } else {
-            senderStreamBtn.background = createPillButtonDefaultDrawable()
-            senderStreamIcon.setIconColor(Color.parseColor("#334155"))
+            senderStreamBtn.background = createPillBackground(
+                Color.parseColor("#FFFFFF"),
+                Color.parseColor("#F8FAFC"),
+                Color.WHITE
+            )
             senderStreamLabel.setTextColor(Color.parseColor("#334155"))
             senderStreamLabel.text = "Mulai Kamera & Audio"
         }
     }
 
-    private fun showSenderScreen() {
-        viewerButtonContainer.visibility = View.GONE
-        viewerCanvas.visibility = View.GONE
-        senderScreen.visibility = View.VISIBLE
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
     }
 
-    private fun showViewerScreen() {
-        senderScreen.visibility = View.GONE
-        viewerButtonContainer.visibility = View.VISIBLE
-        viewerCanvas.visibility = View.VISIBLE
-    }
+    // ==================== SENDER: DISCOVERY, SIGNALING, AUDIO, VIDEO ====================
 
-    /**
-     * Helper long-press dengan durasi 600ms dan toleransi geser jari 10px.
-     */
-    private fun attachLongPress(
-        target: View,
-        delayMs: Long = 600L,
-        ignoreView: View? = null,
-        onHold: () -> Unit
-    ) {
-        var pressRunnable: Runnable? = null
-        var startX = 0f
-        var startY = 0f
-
-        fun cancelPress() {
-            pressRunnable?.let { mainHandler.removeCallbacks(it) }
-            pressRunnable = null
+    private fun startSenderServers() {
+        // 1. Broadcast keberadaan Sender di jaringan lokal setiap 1.5 detik
+        ioExecutor.execute {
+            try {
+                val socket = DatagramSocket().apply { broadcast = true }
+                discoverySocket = socket
+                val data = DISCOVERY_MSG.toByteArray(Charsets.UTF_8)
+                val broadcastAddr = InetAddress.getByName("255.255.255.255")
+                while (!isDestroyedFlag.get()) {
+                    try {
+                        val packet = DatagramPacket(data, data.size, broadcastAddr, DISCOVERY_PORT)
+                        socket.send(packet)
+                    } catch (_: Exception) {
+                    }
+                    Thread.sleep(1500)
+                }
+            } catch (_: Exception) {
+            }
         }
 
-        target.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    if (ignoreView != null && isTouchInsideView(ignoreView, event.rawX, event.rawY)) {
-                        return@setOnTouchListener false
-                    }
-                    cancelPress()
-                    startX = event.x
-                    startY = event.y
-                    val runnable = Runnable {
-                        pressRunnable = null
-                        onHold()
-                    }
-                    pressRunnable = runnable
-                    mainHandler.postDelayed(runnable, delayMs)
-                    true
+        // 2. TCP Control Server (menerima perintah FLASH:ON / FLASH:OFF dari Viewer)
+        ioExecutor.execute {
+            try {
+                val server = ServerSocket(CONTROL_PORT)
+                controlServerSocket = server
+                while (!isDestroyedFlag.get()) {
+                    val client = server.accept()
+                    ioExecutor.execute { handleControlClient(client) }
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    if (pressRunnable != null) {
-                        val dx = abs(event.x - startX)
-                        val dy = abs(event.y - startY)
-                        if (dx > 10f || dy > 10f) {
-                            cancelPress()
+            } catch (_: Exception) {
+            }
+        }
+
+        // 3. UDP Audio Receiver (menerima suara Push-to-Talk dari Viewer)
+        ioExecutor.execute {
+            try {
+                val socket = DatagramSocket(AUDIO_PORT)
+                audioReceiveSocket = socket
+                val minBuf = AudioTrack.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(SAMPLE_RATE)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(maxOf(minBuf, 4096))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                audioTrack = track
+                track.play()
+
+                val buffer = ByteArray(4096)
+                while (!isDestroyedFlag.get()) {
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    socket.receive(packet)
+                    track.write(packet.data, 0, packet.length)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 4. TCP Video Server (mengirim frame kamera JPEG ke Viewer saat streaming aktif)
+        ioExecutor.execute {
+            try {
+                val server = ServerSocket(VIDEO_PORT)
+                videoServerSocket = server
+                while (!isDestroyedFlag.get()) {
+                    val client = server.accept()
+                    client.tcpNoDelay = true
+                    synchronized(videoLock) {
+                        try {
+                            videoOutputStream?.close()
+                        } catch (_: Exception) {
+                        }
+                        videoOutputStream = DataOutputStream(client.getOutputStream())
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun handleControlClient(client: Socket) {
+        try {
+            val reader = BufferedReader(InputStreamReader(client.getInputStream()))
+            while (!isDestroyedFlag.get()) {
+                val cmd = reader.readLine() ?: break
+                when (cmd.trim()) {
+                    "FLASH:ON" -> setSenderFlash(true)
+                    "FLASH:OFF" -> setSenderFlash(false)
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                client.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setSenderFlash(enable: Boolean) {
+        isFlashOn = enable
+        // Jika kamera legacy sedang streaming, atur flash langsung dari parameter kamera
+        val cam = legacyCamera
+        if (cam != null) {
+            try {
+                val params = cam.parameters
+                params.flashMode = if (enable) {
+                    Camera.Parameters.FLASH_MODE_TORCH
+                } else {
+                    Camera.Parameters.FLASH_MODE_OFF
+                }
+                cam.parameters = params
+                return
+            } catch (_: Exception) {
+            }
+        }
+
+        // Jika kamera sedang tertutup, gunakan CameraManager
+        try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            if (cameraId != null) {
+                cm.setTorchMode(cameraId, enable)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun toggleSenderStreaming() {
+        if (!isSenderStreaming) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestNeededPermissions(arrayOf(Manifest.permission.CAMERA))
+                return
+            }
+            startSenderStreaming()
+        } else {
+            stopSenderStreaming()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startSenderStreaming() {
+        isSenderStreaming = true
+        updateSenderButtonUi(true)
+        ioExecutor.execute {
+            try {
+                val cam = Camera.open()
+                legacyCamera = cam
+                val params = cam.parameters
+                params.previewFormat = ImageFormat.NV21
+                // Pilih ukuran preview sedang agar lancar di jaringan lokal
+                val chosenSize = params.supportedPreviewSizes
+                    .filter { it.width in 640..1280 }
+                    .minByOrNull { Math.abs(it.width - 800) }
+                    ?: params.previewSize
+                params.setPreviewSize(chosenSize.width, chosenSize.height)
+                if (isFlashOn) {
+                    params.flashMode = Camera.Parameters.FLASH_MODE_TORCH
+                }
+                cam.parameters = params
+
+                val tex = SurfaceTexture(10)
+                cameraTexture = tex
+                cam.setPreviewTexture(tex)
+
+                var lastSentTime = 0L
+                cam.setPreviewCallback { data, camera ->
+                    if (!isSenderStreaming || data == null) return@setPreviewCallback
+                    val now = System.currentTimeMillis()
+                    if (now - lastSentTime < 66L) return@setPreviewCallback // ~15 fps lokal
+                    lastSentTime = now
+
+                    val out = videoOutputStream ?: return@setPreviewCallback
+                    try {
+                        val size = camera.parameters.previewSize
+                        val yuv = YuvImage(data, ImageFormat.NV21, size.width, size.height, null)
+                        val baos = ByteArrayOutputStream()
+                        yuv.compressToJpeg(Rect(0, 0, size.width, size.height), 55, baos)
+                        val jpegBytes = baos.toByteArray()
+
+                        synchronized(videoLock) {
+                            out.writeInt(jpegBytes.size)
+                            out.write(jpegBytes)
+                            out.flush()
+                        }
+                    } catch (_: Exception) {
+                        synchronized(videoLock) {
+                            try {
+                                videoOutputStream?.close()
+                            } catch (_: Exception) {
+                            }
+                            videoOutputStream = null
                         }
                     }
-                    false
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    cancelPress()
-                    false
+                cam.startPreview()
+            } catch (_: Exception) {
+                mainHandler.post {
+                    stopSenderStreaming()
                 }
-                else -> false
             }
         }
     }
 
-    private fun isTouchInsideView(view: View, rawX: Float, rawY: Float): Boolean {
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        val left = loc[0]
-        val top = loc[1]
-        val right = left + view.width
-        val bottom = top + view.height
-        return rawX >= left && rawX <= right && rawY >= top && rawY <= bottom
-    }
-
     @Suppress("DEPRECATION")
-    private fun configureEdgeToEdge() {
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    private fun stopSenderStreaming() {
+        isSenderStreaming = false
+        mainHandler.post {
+            if (::senderStreamBtn.isInitialized) {
+                updateSenderButtonUi(false)
+            }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun hideSystemBars() {
         try {
-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val controller = window.decorView.windowInsetsController
-                if (controller != null) {
-                    controller.hide(
-                        WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars()
-                    )
-                    controller.systemBarsBehavior =
-                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    return
-                }
-            }
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                )
+            legacyCamera?.setPreviewCallback(null)
+            legacyCamera?.stopPreview()
+            legacyCamera?.release()
         } catch (_: Exception) {
-            // Fallback aman agar tidak pernah force close di ROM tertentu
         }
+        legacyCamera = null
+        try {
+            cameraTexture?.release()
+        } catch (_: Exception) {
+        }
+        cameraTexture = null
     }
 
-    /**
-     * Menyesuaikan posisi #viewer-button & padding #sender secara dinamis terhadap notch/cutout saja
-     * agar tidak terdorong ke bawah oleh status bar dan konsisten di portrait maupun landscape.
-     */
-    private fun applyDynamicInsets() {
-        val baseMargin = dp(16)
+    // ==================== VIEWER: DISCOVERY, SIGNALING, AUDIO, VIDEO ====================
 
-        rootLayout.setOnApplyWindowInsetsListener { _, insets ->
-            val topInset: Int
-            val rightInset: Int
-            val bottomInset: Int
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val safe = insets.getInsets(WindowInsets.Type.displayCutout())
-                topInset = safe.top
-                rightInset = safe.right
-                bottomInset = safe.bottom
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val cutout = insets.displayCutout
-                topInset = cutout?.safeInsetTop ?: 0
-                rightInset = cutout?.safeInsetRight ?: 0
-                bottomInset = cutout?.safeInsetBottom ?: 0
-            } else {
-                topInset = 0
-                rightInset = 0
-                bottomInset = 0
-            }
-
-            val lp = viewerButtonContainer.layoutParams as FrameLayout.LayoutParams
-            lp.topMargin = baseMargin + topInset
-            lp.rightMargin = baseMargin + rightInset
-            viewerButtonContainer.layoutParams = lp
-
-            senderScreen.setPadding(
-                dp(24),
-                dp(24) + topInset,
-                dp(24),
-                dp(24) + bottomInset
-            )
-
-            insets
-        }
-    }
-
-    /**
-     * Memuat gambar pemandangan landscape secara asynchronous tanpa library pihak ketiga.
-     */
-    private fun loadLandscapeImage(urlString: String) {
-        imageExecutor.execute {
-            var connection: HttpURLConnection? = null
+    private fun startViewerDiscoveryAndConnect() {
+        // Dengarkan broadcast UDP dari Sender
+        ioExecutor.execute {
             try {
-                val url = URL(urlString)
-                connection = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                    instanceFollowRedirects = true
-                    doInput = true
-                    connect()
+                val socket = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(DISCOVERY_PORT))
                 }
-                if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                    connection.inputStream.use { stream ->
-                        val bitmap = BitmapFactory.decodeStream(stream)
-                        if (bitmap != null) {
-                            mainHandler.post {
-                                viewerImageView.setImageBitmap(bitmap)
-                            }
+                discoverySocket = socket
+                val buf = ByteArray(256)
+                while (!isDestroyedFlag.get()) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    socket.receive(packet)
+                    val msg = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
+                    if (msg == DISCOVERY_MSG) {
+                        val addr = packet.address
+                        if (senderAddress == null || senderAddress != addr) {
+                            senderAddress = addr
+                            connectViewerControl(addr)
+                            connectViewerVideo(addr)
                         }
                     }
                 }
             } catch (_: Exception) {
-                // Tidak ada fallback sesuai perilaku index.html
+            }
+        }
+    }
+
+    private fun connectViewerControl(addr: InetAddress) {
+        ioExecutor.execute {
+            try {
+                val socket = Socket(addr, CONTROL_PORT)
+                controlWriter = PrintWriter(socket.getOutputStream(), true)
+            } catch (_: Exception) {
+                controlWriter = null
+            }
+        }
+    }
+
+    private fun connectViewerVideo(addr: InetAddress) {
+        ioExecutor.execute {
+            while (!isDestroyedFlag.get() && senderAddress == addr) {
+                try {
+                    Socket(addr, VIDEO_PORT).use { socket ->
+                        socket.tcpNoDelay = true
+                        val dis = DataInputStream(socket.getInputStream())
+                        while (!isDestroyedFlag.get()) {
+                            val len = dis.readInt()
+                            if (len <= 0 || len > 5_000_000) break
+                            val bytes = ByteArray(len)
+                            dis.readFully(bytes)
+                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            if (bmp != null) {
+                                mainHandler.post {
+                                    viewerVideoView.setImageBitmap(bmp)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    try {
+                        Thread.sleep(1000)
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendControlCommand(cmd: String) {
+        ioExecutor.execute {
+            try {
+                controlWriter?.println(cmd)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun startPushToTalk() {
+        if (isMicTalking) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNeededPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))
+            return
+        }
+
+        isMicTalking = true
+        updateMicButtonUi(true)
+
+        ioExecutor.execute {
+            val target = senderAddress ?: return@execute
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val bufSize = maxOf(minBuf, 2048)
+                val recorder = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize
+                )
+                audioRecord = recorder
+                DatagramSocket().use { udpSocket ->
+                    val buffer = ByteArray(1024)
+                    recorder.startRecording()
+                    while (isMicTalking && !isDestroyedFlag.get()) {
+                        val read = recorder.read(buffer, 0, buffer.size)
+                        if (read > 0) {
+                            val packet = DatagramPacket(buffer, read, target, AUDIO_PORT)
+                            udpSocket.send(packet)
+                        }
+                    }
+                    recorder.stop()
+                }
+            } catch (_: Exception) {
             } finally {
-                connection?.disconnect()
+                try {
+                    audioRecord?.release()
+                } catch (_: Exception) {
+                }
+                audioRecord = null
             }
         }
     }
 
-    private fun dp(value: Int): Int {
-        return TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            value.toFloat(),
-            resources.displayMetrics
-        ).roundToInt()
+    private fun stopPushToTalk() {
+        isMicTalking = false
+        updateMicButtonUi(false)
     }
 
-    private fun dpF(value: Float): Float {
-        return TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            value,
-            resources.displayMetrics
-        )
+    // ==================== CLEANUP ====================
+
+    private fun closeSocketsSafely() {
+        try { discoverySocket?.close() } catch (_: Exception) {}
+        try { controlServerSocket?.close() } catch (_: Exception) {}
+        try { videoServerSocket?.close() } catch (_: Exception) {}
+        try { audioReceiveSocket?.close() } catch (_: Exception) {}
+        synchronized(videoLock) {
+            try { videoOutputStream?.close() } catch (_: Exception) {}
+            videoOutputStream = null
+        }
     }
 
-    /**
-     * Custom View untuk menggambar ikon SVG 24x24 yang sama persis dengan index.html
-     * tanpa file XML drawable tambahan.
-     */
-    private class SvgIconView(
-        context: Context,
-        private val type: IconType,
-        initialColor: Int
-    ) : View(context) {
-
-        enum class IconType { MIC, FLASH, CAMERA }
-
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            color = initialColor
+    private fun releaseAudioTrack() {
+        try {
+            audioTrack?.stop()
+            audioTrack?.release()
+        } catch (_: Exception) {
         }
-
-        private val path = Path()
-        private val rect = RectF()
-
-        fun setIconColor(color: Int) {
-            paint.color = color
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val scaleX = width / 24f
-            val scaleY = height / 24f
-            val scale = minOf(scaleX, scaleY)
-
-            canvas.save()
-            canvas.scale(scale, scale)
-
-            when (type) {
-                IconType.MIC -> {
-                    // <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-                    rect.set(9f, 1f, 15f, 15f)
-                    canvas.drawRoundRect(rect, 3f, 3f, paint)
-                    // <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-                    path.reset()
-                    path.moveTo(19f, 10f)
-                    path.lineTo(19f, 12f)
-                    rect.set(5f, 5f, 19f, 19f)
-                    path.arcTo(rect, 0f, 180f, false)
-                    path.lineTo(5f, 10f)
-                    canvas.drawPath(path, paint)
-                    // <line x1="12" y1="19" x2="12" y2="23"/>
-                    canvas.drawLine(12f, 19f, 12f, 23f, paint)
-                    // <line x1="8" y1="23" x2="16" y2="23"/>
-                    canvas.drawLine(8f, 23f, 16f, 23f, paint)
-                }
-
-                IconType.FLASH -> {
-                    // <path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z"/>
-                    path.reset()
-                    path.moveTo(18f, 6f)
-                    path.cubicTo(18f, 8f, 16f, 8f, 16f, 10f)
-                    path.lineTo(16f, 20f)
-                    path.quadTo(16f, 22f, 14f, 22f)
-                    path.lineTo(10f, 22f)
-                    path.quadTo(8f, 22f, 8f, 20f)
-                    path.lineTo(8f, 10f)
-                    path.cubicTo(8f, 8f, 6f, 8f, 6f, 6f)
-                    path.lineTo(6f, 2f)
-                    path.lineTo(18f, 2f)
-                    path.close()
-                    canvas.drawPath(path, paint)
-                    // <line x1="6" y1="6" x2="18" y2="6"/>
-                    canvas.drawLine(6f, 6f, 18f, 6f, paint)
-                    // <line x1="12" y1="12" x2="12" y2="12"/>
-                    canvas.drawPoint(12f, 12f, paint)
-                }
-
-                IconType.CAMERA -> {
-                    // <path d="M23 7l-7 5 7 5V7z"/>
-                    path.reset()
-                    path.moveTo(23f, 7f)
-                    path.lineTo(16f, 12f)
-                    path.lineTo(23f, 17f)
-                    path.close()
-                    canvas.drawPath(path, paint)
-                    // <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
-                    rect.set(1f, 5f, 16f, 19f)
-                    canvas.drawRoundRect(rect, 2f, 2f, paint)
-                }
-            }
-
-            canvas.restore()
-        }
+        audioTrack = null
     }
 }
