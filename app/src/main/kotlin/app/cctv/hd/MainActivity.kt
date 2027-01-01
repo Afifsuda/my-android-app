@@ -732,11 +732,24 @@ class MainActivity : Activity() {
                 val params = cam.parameters
                 params.previewFormat = ImageFormat.NV21
 
-                val chosenSize = params.supportedPreviewSizes
-                    .filter { it.width in 640..1280 }
-                    .minByOrNull { Math.abs(it.width - 800) }
+                // Prioritaskan 1080p (1920x1080), lalu ukuran 16:9 lain yang paling tinggi
+                val supportedSizes = params.supportedPreviewSizes
+                val targetRatio = 16f / 9f
+                val chosenSize = supportedSizes.firstOrNull { it.width == 1920 && it.height == 1080 }
+                    ?: supportedSizes
+                        .filter { Math.abs(it.width.toFloat() / it.height.toFloat() - targetRatio) < 0.05f && it.width <= 1920 }
+                        .maxByOrNull { it.width }
                     ?: params.previewSize
                 params.setPreviewSize(chosenSize.width, chosenSize.height)
+
+                // Set target FPS kamera ke 30fps (nilai dalam skala 1000 di Camera API)
+                val targetFps = 30000
+                val bestFpsRange = params.supportedPreviewFpsRange
+                    ?.filter { it[0] <= targetFps && it[1] >= targetFps }
+                    ?.minByOrNull { it[1] - it[0] }
+                if (bestFpsRange != null) {
+                    params.setPreviewFpsRange(bestFpsRange[0], bestFpsRange[1])
+                }
 
                 if (isFlashOn) {
                     params.flashMode = Camera.Parameters.FLASH_MODE_TORCH
@@ -751,7 +764,7 @@ class MainActivity : Activity() {
                 cam.setPreviewCallback { data, _ ->
                     if (!isSenderStreaming || data == null) return@setPreviewCallback
                     val now = System.currentTimeMillis()
-                    if (now - lastSentTime < 66L) return@setPreviewCallback // ~15 fps lokal
+                    if (now - lastSentTime < 33L) return@setPreviewCallback // ~30 fps
                     if (videoOutputStream == null) return@setPreviewCallback
                     if (!isSendingFrame.compareAndSet(false, true)) return@setPreviewCallback
 
