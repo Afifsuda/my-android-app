@@ -61,6 +61,7 @@ class MainActivity : Activity() {
         private const val CONTROL_PORT = 45455
         private const val AUDIO_PORT = 45456
         private const val VIDEO_PORT = 45457
+        private const val SENDER_AUDIO_PORT = 45458
 
         private const val DISCOVERY_MSG = "CCTV_SENDER_HERE"
 
@@ -98,11 +99,14 @@ class MainActivity : Activity() {
     @Volatile
     private var senderAddress: InetAddress? = null
     @Volatile
+    private var viewerAddress: InetAddress? = null
+    @Volatile
     private var controlWriter: PrintWriter? = null
     private var discoverySocket: DatagramSocket? = null
     private var controlServerSocket: ServerSocket? = null
     private var videoServerSocket: ServerSocket? = null
     private var audioReceiveSocket: DatagramSocket? = null
+    private var senderAudioReceiveSocket: DatagramSocket? = null
 
     // Hardware (Sender)
     @Suppress("DEPRECATION")
@@ -113,6 +117,9 @@ class MainActivity : Activity() {
     // Audio
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
+    private var senderAudioRecord: AudioRecord? = null
+    private var viewerAudioTrack: AudioTrack? = null
+    private val isSenderAudioStreaming = AtomicBoolean(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -296,13 +303,13 @@ class MainActivity : Activity() {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         startPushToTalk()
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        stopPushToTalk()
-                        true
-                    }
-                    else -> false
+        // Tombol Mic (Toggle On / Off sekali pencet)
+        micBtn = createCircleButton("MIC").apply {
+            setOnClickListener {
+                if (isMicTalking) {
+                    stopPushToTalk()
+                } else {
+                    startPushToTalk()
                 }
             }
         }
@@ -629,6 +636,7 @@ class MainActivity : Activity() {
 
     private fun handleControlClient(client: Socket) {
         try {
+            viewerAddress = client.inetAddress
             val reader = BufferedReader(InputStreamReader(client.getInputStream()))
             while (!isDestroyedFlag.get()) {
                 val cmd = reader.readLine() ?: break
@@ -695,6 +703,7 @@ class MainActivity : Activity() {
     private fun startSenderStreaming() {
         isSenderStreaming = true
         updateSenderButtonUi(true)
+        startSenderAudioStream()
 
         val surfaceTex = senderTextureView.surfaceTexture
         if (surfaceTex != null) {
@@ -811,23 +820,108 @@ class MainActivity : Activity() {
     private fun stopSenderStreaming() {
         isSenderStreaming = false
         isSendingFrame.set(false)
+        stopSenderAudioStream()
         mainHandler.post {
-            if (::senderStreamBtn.isInitialized) {
-                updateSenderButtonUi(false)
+    private fun startSenderAudioStream() {
+        if (!isSenderAudioStreaming.compareAndSet(false, true)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            isSenderAudioStreaming.set(false)
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val bufSize = maxOf(minBuf, 2048)
+                val recorder = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize
+                )
+                senderAudioRecord = recorder
+                DatagramSocket().use { udpSocket ->
+                    val buffer = ByteArray(1024)
+                    recorder.startRecording()
+                    while (isSenderAudioStreaming.get() && isSenderStreaming && !isDestroyedFlag.get()) {
+                        val read = recorder.read(buffer, 0, buffer.size)
+                        val target = viewerAddress
+                        if (read > 0 && target != null) {
+                            val packet = DatagramPacket(buffer, read, target, SENDER_AUDIO_PORT)
+                            udpSocket.send(packet)
+                        }
+                    }
+                    recorder.stop()
+                }
+            } catch (_: Exception) {
+            } finally {
+                isSenderAudioStreaming.set(false)
+                try {
+                    senderAudioRecord?.release()
+                } catch (_: Exception) {
+                }
+                senderAudioRecord = null
             }
         }
-        try {
-            legacyCamera?.setPreviewCallback(null)
-            legacyCamera?.stopPreview()
-            legacyCamera?.release()
-        } catch (_: Exception) {
-        }
-        legacyCamera = null
+    }
+
+    private fun stopSenderAudioStream() {
+        isSenderAudioStreaming.set(false)
     }
 
     // ==================== VIEWER: DISCOVERY, SIGNALING, AUDIO, VIDEO ====================
 
     private fun startViewerDiscoveryAndConnect() {
+        // Receiver audio dari Sender (diputar terus selama streaming aktif)
+        ioExecutor.execute {
+            try {
+                val socket = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(SENDER_AUDIO_PORT))
+                }
+                senderAudioReceiveSocket = socket
+                val minBuf = AudioTrack.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(SAMPLE_RATE)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(maxOf(minBuf, 4096))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                viewerAudioTrack = track
+                track.play()
+
+                val buffer = ByteArray(4096)
+                while (!isDestroyedFlag.get()) {
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    socket.receive(packet)
+                    track.write(packet.data, 0, packet.length)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         ioExecutor.execute {
             try {
                 val socket = DatagramSocket(null).apply {
@@ -969,6 +1063,7 @@ class MainActivity : Activity() {
         try { controlServerSocket?.close() } catch (_: Exception) {}
         try { videoServerSocket?.close() } catch (_: Exception) {}
         try { audioReceiveSocket?.close() } catch (_: Exception) {}
+        try { senderAudioReceiveSocket?.close() } catch (_: Exception) {}
         synchronized(videoLock) {
             try { videoOutputStream?.close() } catch (_: Exception) {}
             videoOutputStream = null
@@ -982,5 +1077,11 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
         audioTrack = null
+        try {
+            viewerAudioTrack?.stop()
+            viewerAudioTrack?.release()
+        } catch (_: Exception) {
+        }
+        viewerAudioTrack = null
     }
 }
