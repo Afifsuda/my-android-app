@@ -64,11 +64,15 @@ object AudioEngine {
     }
 
     fun streamMicTo(output: OutputStream, running: AtomicBoolean) {
+        streamMicTo(output) { running.get() }
+    }
+
+    fun streamMicTo(output: OutputStream, isRunning: () -> Boolean) {
         val recorder = createRecorder() ?: return
         val buffer = ByteArray(1280) // 40ms @ 16kHz 16-bit mono
         try {
             recorder.startRecording()
-            while (running.get()) {
+            while (isRunning()) {
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     output.write(buffer, 0, read)
@@ -85,11 +89,15 @@ object AudioEngine {
     }
 
     fun playStream(input: InputStream, running: AtomicBoolean) {
+        playStream(input) { running.get() }
+    }
+
+    fun playStream(input: InputStream, isRunning: () -> Boolean) {
         val player = createPlayer() ?: return
         val buffer = ByteArray(1280)
         try {
             player.play()
-            while (running.get()) {
+            while (isRunning()) {
                 val read = input.read(buffer)
                 if (read <= 0) break
                 player.write(buffer, 0, read)

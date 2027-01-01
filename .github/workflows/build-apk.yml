@@ -36,6 +36,9 @@ jobs:
           fi
           echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
 
+      - name: Remove legacy template package if present
+        run: rm -rf app/src/main/kotlin/com/example
+
       - name: Build Release APK (arm64)
         run: gradle assembleRelease --build-cache --no-daemon
 

@@ -295,9 +295,9 @@ class CctvHttpServer(
         onStateChanged(connectedClients.get(), pttActive.get(), count > 0)
         val streamFlag = AtomicBoolean(true)
         try {
-            AudioEngine.streamMicTo(out, object : AtomicBoolean(true) {
-                override fun get(): Boolean = running.get() && !socket.isClosed && streamFlag.get()
-            })
+            AudioEngine.streamMicTo(out) {
+                running.get() && !socket.isClosed && streamFlag.get()
+            }
         } catch (_: Exception) {
         } finally {
             streamFlag.set(false)
@@ -310,11 +310,10 @@ class CctvHttpServer(
         socket.soTimeout = 5000
         pttActive.set(true)
         onStateChanged(connectedClients.get(), true, micClients.get() > 0)
-        val playFlag = object : AtomicBoolean(true) {
-            override fun get(): Boolean = running.get() && !socket.isClosed
-        }
         try {
-            AudioEngine.playStream(input, playFlag)
+            AudioEngine.playStream(input) {
+                running.get() && !socket.isClosed
+            }
             sendText(out, "200 OK", "application/json", "{\"ok\":true}")
         } catch (_: Exception) {
         } finally {
