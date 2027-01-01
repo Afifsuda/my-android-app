@@ -4,12 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageFormat
-import android.graphics.Rect
 import android.graphics.SurfaceTexture
-import android.graphics.YuvImage
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Camera
 import android.hardware.camera2.CameraCharacteristics
@@ -18,24 +15,25 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.MotionEvent
+import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.BufferedReader
-import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStreamReader
@@ -78,7 +76,7 @@ class MainActivity : Activity() {
     // Elemen UI utama
     private lateinit var rootLayout: FrameLayout
     private lateinit var viewerScreen: FrameLayout
-    private lateinit var viewerVideoView: ImageView
+    private lateinit var viewerVideoView: TextureView
     private lateinit var viewerButtonContainer: FrameLayout
     private lateinit var micBtn: FrameLayout
     private lateinit var flashBtn: FrameLayout
@@ -111,8 +109,17 @@ class MainActivity : Activity() {
     // Hardware (Sender)
     @Suppress("DEPRECATION")
     private var legacyCamera: Camera? = null
+    private var videoEncoder: MediaCodec? = null
     private var videoOutputStream: DataOutputStream? = null
     private val videoLock = Any()
+    private var encoderStartTimeNs = 0L
+    @Volatile
+    private var cachedSpsPps: ByteArray? = null
+    private val needSendConfig = AtomicBoolean(true)
+
+    // Hardware (Viewer)
+    private var viewerSurface: Surface? = null
+    private var videoDecoder: MediaCodec? = null
 
     // Audio
     private var audioRecord: AudioRecord? = null
@@ -279,10 +286,32 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        // Wadah video 16:9 di tengah layar (menerima frame lokal dari Sender)
-        viewerVideoView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.BLACK)
+        // Wadah video H.264 16:9 di tengah layar (di-render langsung ke Surface oleh MediaCodec)
+        viewerVideoView = TextureView(this).apply {
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(
+                    surface: SurfaceTexture,
+                    width: Int,
+                    height: Int
+                ) {
+                    viewerSurface = Surface(surface)
+                }
+
+                override fun onSurfaceTextureSizeChanged(
+                    surface: SurfaceTexture,
+                    width: Int,
+                    height: Int
+                ) {}
+
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                    releaseVideoDecoder()
+                    viewerSurface?.release()
+                    viewerSurface = null
+                    return true
+                }
+
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+            }
         }
         viewerScreen.addView(
             viewerVideoView,
@@ -606,8 +635,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }
-
-        // 4. TCP Video Server (mengirim frame kamera JPEG ke Viewer saat streaming aktif)
+        // 4. TCP Video Server (mengirim stream H.264 ke Viewer saat streaming aktif)
         ioExecutor.execute {
             try {
                 val server = ServerSocket(VIDEO_PORT)
@@ -621,6 +649,7 @@ class MainActivity : Activity() {
                         } catch (_: Exception) {
                         }
                         videoOutputStream = DataOutputStream(client.getOutputStream())
+                        needSendConfig.set(true)
                     }
                 }
             } catch (_: Exception) {
@@ -735,12 +764,12 @@ class MainActivity : Activity() {
                 val params = cam.parameters
                 params.previewFormat = ImageFormat.NV21
 
-                // Prioritaskan 1080p (1920x1080), lalu ukuran 16:9 lain yang paling tinggi
+                // Prioritaskan 720p (1280x720), lalu ukuran 16:9 lain maksimal 1280px agar HP tetap dingin
                 val supportedSizes = params.supportedPreviewSizes
                 val targetRatio = 16f / 9f
-                val chosenSize = supportedSizes.firstOrNull { it.width == 1920 && it.height == 1080 }
+                val chosenSize = supportedSizes.firstOrNull { it.width == 1280 && it.height == 720 }
                     ?: supportedSizes
-                        .filter { Math.abs(it.width.toFloat() / it.height.toFloat() - targetRatio) < 0.05f && it.width <= 1920 }
+                        .filter { Math.abs(it.width.toFloat() / it.height.toFloat() - targetRatio) < 0.05f && it.width <= 1280 }
                         .maxByOrNull { it.width }
                     ?: params.previewSize
                 params.setPreviewSize(chosenSize.width, chosenSize.height)
@@ -762,32 +791,145 @@ class MainActivity : Activity() {
 
                 val frameWidth = chosenSize.width
                 val frameHeight = chosenSize.height
-                var lastSentTime = 0L
+                initVideoEncoder(frameWidth, frameHeight)
 
                 cam.setPreviewCallback { data, _ ->
                     if (!isSenderStreaming || data == null) return@setPreviewCallback
-                    val now = System.currentTimeMillis()
-                    if (now - lastSentTime < 33L) return@setPreviewCallback // ~30 fps
                     if (videoOutputStream == null) return@setPreviewCallback
                     if (!isSendingFrame.compareAndSet(false, true)) return@setPreviewCallback
 
-                    lastSentTime = now
                     val copy = data.clone()
 
-                    // Kirim di background thread agar terhindar dari NetworkOnMainThreadException
+                    // Encode & kirim H.264 di background thread
                     videoSendExecutor.execute {
                         try {
-                            val out = videoOutputStream ?: return@execute
-                            val yuv = YuvImage(copy, ImageFormat.NV21, frameWidth, frameHeight, null)
-                            val baos = ByteArrayOutputStream()
-                            yuv.compressToJpeg(Rect(0, 0, frameWidth, frameHeight), 55, baos)
-                            val jpegBytes = baos.toByteArray()
-
+                            encodeAndSendH264Frame(copy)
+                        } catch (_: Exception) {
                             synchronized(videoLock) {
-                                out.writeInt(jpegBytes.size)
-                                out.write(jpegBytes)
-                                out.flush()
+                                try {
+                                    videoOutputStream?.close()
+                                } catch (_: Exception) {
+                                }
+                                videoOutputStream = null
                             }
+                        } finally {
+                            isSendingFrame.set(false)
+                        }
+                    }
+                }
+                cam.startPreview()
+            } catch (_: Exception) {
+                mainHandler.post {
+                    stopSenderStreaming()
+                }
+            }
+        }
+    }
+
+    private fun initVideoEncoder(width: Int, height: Int) {
+        releaseVideoEncoder()
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+            )
+            setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000) // ~2 Mbps untuk 720p
+            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // I-frame tiap 1 detik
+        }
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        encoder.start()
+        videoEncoder = encoder
+        encoderStartTimeNs = System.nanoTime()
+        cachedSpsPps = null
+        needSendConfig.set(true)
+    }
+
+    private fun encodeAndSendH264Frame(nv21: ByteArray) {
+        val encoder = videoEncoder ?: return
+        val out = videoOutputStream ?: return
+
+        // Konversi NV21 (VU) ke NV12 (UV) agar sesuai COLOR_FormatYUV420SemiPlanar
+        val frameSize = nv21.size * 2 / 3
+        var i = frameSize
+        while (i < nv21.size - 1) {
+            val tmp = nv21[i]
+            nv21[i] = nv21[i + 1]
+            nv21[i + 1] = tmp
+            i += 2
+        }
+
+        val inputIndex = encoder.dequeueInputBuffer(10_000)
+        if (inputIndex >= 0) {
+            val inputBuffer = encoder.getInputBuffer(inputIndex)
+            inputBuffer?.clear()
+            inputBuffer?.put(nv21)
+            val ptsUs = (System.nanoTime() - encoderStartTimeNs) / 1000L
+            encoder.queueInputBuffer(inputIndex, 0, nv21.size, ptsUs, 0)
+        }
+
+        val bufferInfo = MediaCodec.BufferInfo()
+        var outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)
+        while (outputIndex >= 0) {
+            val outputBuffer = encoder.getOutputBuffer(outputIndex)
+            if (outputBuffer != null && bufferInfo.size > 0) {
+                outputBuffer.position(bufferInfo.offset)
+                outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                val chunk = ByteArray(bufferInfo.size)
+                outputBuffer.get(chunk)
+
+                val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                if (isConfig) {
+                    cachedSpsPps = chunk
+                }
+
+                synchronized(videoLock) {
+                    if (needSendConfig.get() && cachedSpsPps != null && !isConfig) {
+                        val cfg = cachedSpsPps!!
+                        out.writeByte(0) // 0 = codec config (SPS/PPS)
+                        out.writeInt(cfg.size)
+                        out.write(cfg)
+                        needSendConfig.set(false)
+                    }
+                    if (!isConfig) {
+                        out.writeByte(1) // 1 = H.264 video frame
+                        out.writeInt(chunk.size)
+                        out.write(chunk)
+                        out.flush()
+                    }
+                }
+            }
+            encoder.releaseOutputBuffer(outputIndex, false)
+            outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)
+        }
+    }
+
+    private fun releaseVideoEncoder() {
+        try {
+            videoEncoder?.stop()
+            videoEncoder?.release()
+        } catch (_: Exception) {
+        }
+        videoEncoder = null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun stopSenderStreaming() {
+        isSenderStreaming = false
+        isSendingFrame.set(false)
+        stopSenderAudioStream()
+        mainHandler.post {
+            updateSenderButtonUi(false)
+        }
+        try {
+            legacyCamera?.stopPreview()
+            legacyCamera?.release()
+        } catch (_: Exception) {
+        }
+        legacyCamera = null
+        releaseVideoEncoder()
+    }
                         } catch (_: Exception) {
                             synchronized(videoLock) {
                                 try {
@@ -971,15 +1113,75 @@ class MainActivity : Activity() {
                         socket.tcpNoDelay = true
                         val dis = DataInputStream(socket.getInputStream())
                         while (!isDestroyedFlag.get()) {
+                            val type = dis.readUnsignedByte()
                             val len = dis.readInt()
                             if (len <= 0 || len > 5_000_000) break
                             val bytes = ByteArray(len)
                             dis.readFully(bytes)
-                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            if (bmp != null) {
-                                mainHandler.post {
-                                    viewerVideoView.setImageBitmap(bmp)
-                                }
+
+                            if (type == 0) {
+                                // SPS/PPS config diterima -> siapkan/reset decoder H.264
+                                initVideoDecoder(bytes)
+                            } else if (type == 1) {
+                                decodeH264Frame(bytes)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    releaseVideoDecoder()
+                    try {
+                        Thread.sleep(1000)
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun initVideoDecoder(configBytes: ByteArray) {
+        val surface = viewerSurface ?: return
+        releaseVideoDecoder()
+        try {
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720)
+            format.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(configBytes))
+            val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            decoder.configure(format, surface, null, 0)
+            decoder.start()
+            videoDecoder = decoder
+        } catch (_: Exception) {
+            releaseVideoDecoder()
+        }
+    }
+
+    private fun decodeH264Frame(frameBytes: ByteArray) {
+        val decoder = videoDecoder ?: return
+        try {
+            val inputIndex = decoder.dequeueInputBuffer(10_000)
+            if (inputIndex >= 0) {
+                val inputBuffer = decoder.getInputBuffer(inputIndex)
+                inputBuffer?.clear()
+                inputBuffer?.put(frameBytes)
+                decoder.queueInputBuffer(inputIndex, 0, frameBytes.size, System.nanoTime() / 1000L, 0)
+            }
+            val bufferInfo = MediaCodec.BufferInfo()
+            var outputIndex = decoder.dequeueOutputBuffer(bufferInfo, 0)
+            while (outputIndex >= 0) {
+                decoder.releaseOutputBuffer(outputIndex, true) // true = render ke Surface
+                outputIndex = decoder.dequeueOutputBuffer(bufferInfo, 0)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseVideoDecoder() {
+        try {
+            videoDecoder?.stop()
+            videoDecoder?.release()
+        } catch (_: Exception) {
+        }
+        videoDecoder = null
+    }
                             }
                         }
                     }
@@ -1063,6 +1265,8 @@ class MainActivity : Activity() {
     // ==================== CLEANUP ====================
 
     private fun closeSocketsSafely() {
+        releaseVideoEncoder()
+        releaseVideoDecoder()
         try { discoverySocket?.close() } catch (_: Exception) {}
         try { controlServerSocket?.close() } catch (_: Exception) {}
         try { videoServerSocket?.close() } catch (_: Exception) {}
