@@ -970,50 +970,66 @@ internal fun MainActivity.runGithubBuild() {
             val repoCache = allCache.optJSONObject(repoKey) ?: JSONObject()
 
             val files = NativeCore.nativeGetFileList().lines().filter { it.isNotBlank() }
-            val changedEntries = mutableListOf<Triple<String, String, String>>()
+            val localSet = files.toSet()
+
+            // Fetch live remote tree so we NEVER trust stale local cache or leave deleted files behind
+            val refObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/$brEnc"))
+            val baseCommitSha = refObj.getJSONObject("object").getString("sha")
+            val commitObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/commits/$baseCommitSha"))
+            val baseTreeSha = commitObj.getJSONObject("tree").getString("sha")
+            val remoteTreeObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/trees/$baseTreeSha?recursive=1"))
+            val remoteArr = remoteTreeObj.optJSONArray("tree") ?: JSONArray()
+            val remoteBlobMap = mutableMapOf<String, String>()
+            for (i in 0 until remoteArr.length()) {
+                val item = remoteArr.optJSONObject(i) ?: continue
+                if (item.optString("type") == "blob") {
+                    remoteBlobMap[item.optString("path")] = item.optString("sha")
+                }
+            }
+            val stalePaths = remoteBlobMap.keys.filter { it !in localSet }
+
+            val treeArr = JSONArray()
+            val newRepoCache = JSONObject()
+            var pushed = 0
             var skipped = 0
             for (fp in files) {
                 val content = NativeCore.nativeReadFile(fp)
                 val hash = simpleHash(content)
                 val cachedObj = repoCache.optJSONObject(fp)
-                if (cachedObj != null && cachedObj.optString("hash") == hash) {
+                val cachedHash = cachedObj?.optString("hash") ?: ""
+                val cachedSha = cachedObj?.optString("sha") ?: ""
+                val remoteSha = remoteBlobMap[fp]
+                val blobSha: String
+                if (cachedHash == hash && cachedSha.isNotEmpty() && remoteSha == cachedSha) {
+                    blobSha = cachedSha
                     skipped++
-                    continue
-                }
-                changedEntries.add(Triple(fp, content, hash))
-            }
-
-            var pushed = 0
-            if (changedEntries.isNotEmpty()) {
-                uiHandler.post {
-                    appendBuildLog("⚡ Git Trees API: ${changedEntries.size} diubah, $skipped di-skip (cache)")
-                }
-                val refObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/ref/heads/$brEnc"))
-                val baseCommitSha = refObj.getJSONObject("object").getString("sha")
-                val commitObj = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/commits/$baseCommitSha"))
-                val baseTreeSha = commitObj.getJSONObject("tree").getString("sha")
-
-                val treeArr = JSONArray()
-                val pendingHashes = mutableListOf<Triple<String, String, String>>()
-                for ((fp, content, hash) in changedEntries) {
+                } else {
                     val blobBody = JSONObject().apply {
                         put("content", content)
                         put("encoding", "utf-8")
                     }
                     val blobResp = JSONObject(ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/blobs", "POST", blobBody.toString()))
-                    val blobSha = blobResp.getString("sha")
-                    treeArr.put(JSONObject().apply {
-                        put("path", fp)
-                        put("mode", "100644")
-                        put("type", "blob")
-                        put("sha", blobSha)
-                    })
-                    pendingHashes.add(Triple(fp, hash, blobSha))
+                    blobSha = blobResp.getString("sha")
                     pushed++
                 }
+                treeArr.put(JSONObject().apply {
+                    put("path", fp)
+                    put("mode", "100644")
+                    put("type", "blob")
+                    put("sha", blobSha)
+                })
+                newRepoCache.put(fp, JSONObject().apply {
+                    put("hash", hash)
+                    put("sha", blobSha)
+                })
+            }
 
+            if (pushed > 0 || stalePaths.isNotEmpty()) {
+                uiHandler.post {
+                    appendBuildLog("⚡ Mirror overwrite: $pushed diubah, ${stalePaths.size} dihapus, $skipped tetap")
+                }
+                // NO base_tree -> 100% exact mirror overwrite of the branch (all stale files wiped atomically!)
                 val treeBody = JSONObject().apply {
-                    put("base_tree", baseTreeSha)
                     put("tree", treeArr)
                 }
                 val newTreeSha = JSONObject(
@@ -1021,7 +1037,7 @@ internal fun MainActivity.runGithubBuild() {
                 ).getString("sha")
 
                 val newCommitBody = JSONObject().apply {
-                    put("message", "chore: sync $pushed file(s) from NativeIDE")
+                    put("message", "chore: exact mirror sync from NativeIDE ($pushed updated, ${stalePaths.size} removed)")
                     put("tree", newTreeSha)
                     put("parents", JSONArray().put(baseCommitSha))
                 }
@@ -1032,21 +1048,17 @@ internal fun MainActivity.runGithubBuild() {
                 val updateRefBody = JSONObject().put("sha", newCommitSha)
                 ghApiCall(cfg, "/repos/${cfg.owner}/${cfg.repo}/git/refs/heads/$brEnc", "PATCH", updateRefBody.toString())
 
-                for ((fp, hash, blobSha) in pendingHashes) {
-                    repoCache.put(fp, JSONObject().apply {
-                        put("hash", hash)
-                        put("sha", blobSha)
-                    })
-                }
-                allCache.put(repoKey, repoCache)
+                allCache.put(repoKey, newRepoCache)
                 saveSyncCache(allCache)
                 uiHandler.post {
-                    appendBuildLog("✓ 1 commit atomik terkirim (${newCommitSha.take(7)}): $pushed file, $skipped di-skip")
+                    appendBuildLog("✓ Repo ditimpa total (${newCommitSha.take(7)}): $pushed upload, ${stalePaths.size} sisa dihapus, $skipped cache")
                     setBuildStatus("running", "Memicu workflow GitHub Actions...")
                 }
             } else {
+                allCache.put(repoKey, newRepoCache)
+                saveSyncCache(allCache)
                 uiHandler.post {
-                    appendBuildLog("📦 Semua file up-to-date (0 berubah, $skipped di-skip cache)")
+                    appendBuildLog("📦 Repo sudah persis sama dengan HP (0 berubah, 0 sisa)")
                     setBuildStatus("running", "Memicu workflow GitHub Actions...")
                 }
             }
