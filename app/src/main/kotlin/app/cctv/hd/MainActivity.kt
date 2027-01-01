@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
@@ -18,6 +19,8 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -122,6 +125,8 @@ class MainActivity : Activity() {
     @Volatile private var viewerAudioTrack: AudioTrack? = null
     @Volatile private var viewerAudioRecord: AudioRecord? = null
     @Volatile private var senderAudioRecord: AudioRecord? = null
+    @Volatile private var viewerEchoCanceler: AcousticEchoCanceler? = null
+    @Volatile private var viewerNoiseSuppressor: NoiseSuppressor? = null
 
     // Camera & H.264 Codec State
     @Volatile private var legacyCamera: Camera? = null
@@ -129,6 +134,7 @@ class MainActivity : Activity() {
     @Volatile private var previewHeight = 720
     @Volatile private var videoEncoder: MediaCodec? = null
     @Volatile private var encoderConfigBytes: ByteArray? = null
+    @Volatile private var lastCsdBytes: ByteArray? = null
     @Volatile private var viewerSurface: Surface? = null
     @Volatile private var videoDecoder: MediaCodec? = null
     @Volatile private var isDecoderConfigured = false
@@ -170,7 +176,6 @@ class MainActivity : Activity() {
         )
         setContentView(rootContainer)
 
-        // Panggil fullscreen SETELAH setContentView agar window.insetsController tidak null
         rootContainer.post { enableImmersiveFullscreen() }
 
         requestNeededPermissions()
@@ -186,6 +191,18 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Tidak recreate Activity: cukup tata ulang rasio 16:9 dan jaga state koneksi tetap hidup
+        enableImmersiveFullscreen()
+        if (::viewerVideoView.isInitialized) {
+            viewerVideoView.requestLayout()
+        }
+        if (::focusIndicatorView.isInitialized) {
+            focusIndicatorView.visibility = View.GONE
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         enableImmersiveFullscreen()
@@ -194,6 +211,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         isDestroyedFlag.set(true)
         isViewerMicActive.set(false)
+        releaseViewerAudioFx()
         stopSenderStreaming()
         releaseVideoDecoder()
         releaseAudioTrack(senderAudioTrack)
@@ -269,6 +287,10 @@ class MainActivity : Activity() {
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                     viewerSurface = Surface(surface)
+                    // Jika pernah menerima SPS/PPS sebelumnya, langsung konfigurasi ulang decoder
+                    lastCsdBytes?.let { csd ->
+                        ioExecutor.execute { configureVideoDecoder(csd) }
+                    }
                 }
 
                 override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
@@ -588,7 +610,7 @@ class MainActivity : Activity() {
             }
         }
 
-        // TCP Control Server (Flash, Mic State, Tap-to-Focus)
+        // TCP Control Server (Flash, Tap-to-Focus)
         ioExecutor.execute {
             try {
                 val server = ServerSocket(CONTROL_PORT)
@@ -618,10 +640,9 @@ class MainActivity : Activity() {
                         }
                         val out = DataOutputStream(client.getOutputStream())
                         videoOutputStream = out
-                        // Kirim SPS/PPS config terbaru jika encoder sudah aktif
                         encoderConfigBytes?.let { cfg ->
                             try {
-                                out.writeByte(0) // type 0 = CSD (SPS/PPS)
+                                out.writeByte(0)
                                 out.writeInt(cfg.size)
                                 out.write(cfg)
                                 out.flush()
@@ -689,7 +710,6 @@ class MainActivity : Activity() {
                 val params = cam.parameters
                 if (params.maxNumFocusAreas <= 0) return@post
 
-                // Konversi koordinat (0..1) ke koordinat sensor Android (-1000..1000)
                 val cx = (normX * 2000f - 1000f).toInt().coerceIn(-900, 900)
                 val cy = (normY * 2000f - 1000f).toInt().coerceIn(-900, 900)
                 val focusRect = Rect(cx - 100, cy - 100, cx + 100, cy + 100)
@@ -755,7 +775,6 @@ class MainActivity : Activity() {
             legacyCamera = cam
             val params = cam.parameters
 
-            // Pilih 720p (1280x720, rasio 16:9) agar adem & ringan
             val sizes = params.supportedPreviewSizes
             val exact720 = sizes.firstOrNull { it.width == 1280 && it.height == 720 }
             val fallback16x9 = sizes
@@ -768,7 +787,7 @@ class MainActivity : Activity() {
                 params.setPreviewSize(previewWidth, previewHeight)
             }
 
-            // FPS dinamis agar saat malam/gelap shutter bisa melambat (gambar tidak gelap)
+            // FPS dinamis agar saat malam/gelap shutter bisa melambat
             val fpsRanges = params.supportedPreviewFpsRange
             val dynamicRange = fpsRanges
                 .filter { it[1] >= 24000 }
@@ -778,7 +797,6 @@ class MainActivity : Activity() {
                 params.setPreviewFpsRange(dynamicRange[0], dynamicRange[1])
             }
 
-            // Continuous auto-focus agar gambar tajam sejak awal
             val focusModes = params.supportedFocusModes
             when {
                 focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) ->
@@ -1064,8 +1082,12 @@ class MainActivity : Activity() {
                             val data = ByteArray(size)
                             input.readFully(data)
                             if (type == 0) {
+                                lastCsdBytes = data
                                 configureVideoDecoder(data)
                             } else {
+                                if (!isDecoderConfigured) {
+                                    lastCsdBytes?.let { configureVideoDecoder(it) }
+                                }
                                 decodeVideoFrame(data)
                             }
                         }
@@ -1130,7 +1152,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // VIEWER: AUDIO (TOGGLE MIC & RECEIVE FROM SENDER)
+    // VIEWER: AUDIO (TOGGLE MIC WITH AUTO-MUTE SPEAKER & ECHO CANCELLER)
     // =========================================================================
 
     private fun startViewerMic() {
@@ -1157,6 +1179,8 @@ class MainActivity : Activity() {
                     maxOf(minBuf, 4096)
                 )
                 viewerAudioRecord = recorder
+                attachViewerAudioFx(recorder.audioSessionId)
+
                 val buffer = ByteArray(1400)
                 DatagramSocket().use { socket ->
                     recorder.startRecording()
@@ -1171,6 +1195,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             } finally {
                 isViewerMicActive.set(false)
+                releaseViewerAudioFx()
                 try {
                     viewerAudioRecord?.stop()
                     viewerAudioRecord?.release()
@@ -1187,6 +1212,39 @@ class MainActivity : Activity() {
         updateMicButtonUi(false)
     }
 
+    private fun attachViewerAudioFx(sessionId: Int) {
+        releaseViewerAudioFx()
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                viewerEchoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
+                    enabled = true
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                viewerNoiseSuppressor = NoiseSuppressor.create(sessionId)?.apply {
+                    enabled = true
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseViewerAudioFx() {
+        try {
+            viewerEchoCanceler?.release()
+        } catch (_: Exception) {
+        }
+        viewerEchoCanceler = null
+        try {
+            viewerNoiseSuppressor?.release()
+        } catch (_: Exception) {
+        }
+        viewerNoiseSuppressor = null
+    }
+
     private fun startViewerAudioReceiver() {
         ioExecutor.execute {
             try {
@@ -1200,7 +1258,10 @@ class MainActivity : Activity() {
                 val packet = DatagramPacket(buffer, buffer.size)
                 while (!isDestroyedFlag.get()) {
                     socket.receive(packet)
-                    track.write(packet.data, packet.offset, packet.length)
+                    // Saat mic Viewer aktif, speaker Viewer di-mute agar tidak dengung/feedback
+                    if (!isViewerMicActive.get()) {
+                        track.write(packet.data, packet.offset, packet.length)
+                    }
                 }
             } catch (_: Exception) {
             }
