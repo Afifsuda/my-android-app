@@ -3,7 +3,15 @@ package app.cctv.hd
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -24,10 +32,14 @@ import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -37,6 +49,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -63,6 +76,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_PERMISSIONS = 1001
+        private const val PREFS_NAME = "cctv_prefs"
+        private const val KEY_MANUAL_IP = "manual_sender_ip"
 
         private const val DISCOVERY_PORT = 45454
         private const val CONTROL_PORT = 45455
@@ -120,6 +135,8 @@ class MainActivity : Activity() {
     private lateinit var flashIcon: TextView
     private lateinit var codecButton: LinearLayout
     private lateinit var codecLabel: TextView
+    private lateinit var ipButton: LinearLayout
+    private lateinit var ipLabel: TextView
 
     // Sender UI
     private lateinit var senderPreviewView: TextureView
@@ -160,6 +177,7 @@ class MainActivity : Activity() {
     @Volatile private var videoDecoder: MediaCodec? = null
     @Volatile private var isDecoderConfigured = false
     private var encoderStartTimeNs = 0L
+    private var offscreenSurfaceTexture: SurfaceTexture? = null
 
     private val currentMode: ScreenMode
         get() {
@@ -203,7 +221,15 @@ class MainActivity : Activity() {
 
         if (currentMode == ScreenMode.SCREEN_VIEWER) {
             showViewerScreen()
-            startViewerDiscoveryAndConnect()
+            val savedIp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getString(KEY_MANUAL_IP, "")
+                ?.trim()
+                .orEmpty()
+            if (savedIp.isNotEmpty()) {
+                connectToManualIp(savedIp)
+            } else {
+                startViewerDiscoveryAndConnect()
+            }
             startViewerAudioReceiver()
         } else {
             showSenderScreen()
@@ -246,10 +272,13 @@ class MainActivity : Activity() {
     }
 
     private fun requestNeededPermissions() {
-        val perms = arrayOf(
+        val perms = mutableListOf(
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
         val missing = perms.filter {
             checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
@@ -441,7 +470,12 @@ class MainActivity : Activity() {
         }
         viewerScreen.addView(capsule, capsuleLp)
 
-        // Tombol terpisah di pojok kiri atas untuk ganti mode H.264 / H.265 / JPEG secara runtime
+        // Baris tombol pojok kiri atas: Codec (H.264 / H.265 / JPEG) + IP Tailscale
+        val topLeftRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         codecLabel = TextView(this).apply {
             text = "H.264"
             setTextColor(Color.parseColor("#334155"))
@@ -478,7 +512,31 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val codecLp = FrameLayout.LayoutParams(
+
+        ipLabel = TextView(this).apply {
+            text = "IP"
+            setTextColor(Color.parseColor("#334155"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+        }
+        ipButton = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = createPillBackground(
+                Color.WHITE,
+                Color.parseColor("#F8FAFC"),
+                Color.WHITE
+            )
+            addView(ipLabel)
+            setOnClickListener { showManualIpDialog() }
+        }
+
+        topLeftRow.addView(codecButton)
+        topLeftRow.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(1)))
+        topLeftRow.addView(ipButton)
+
+        val topLeftLp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.START
@@ -486,7 +544,77 @@ class MainActivity : Activity() {
             topMargin = dp(20)
             leftMargin = dp(20)
         }
-        viewerScreen.addView(codecButton, codecLp)
+        viewerScreen.addView(topLeftRow, topLeftLp)
+    }
+
+    private fun showManualIpDialog() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val currentIp = prefs.getString(KEY_MANUAL_IP, "").orEmpty()
+        val input = EditText(this).apply {
+            hint = "Contoh: 100.82.14.9 (kosongkan = Lokal)"
+            setText(currentIp)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("IP Sender (Tailscale)")
+            .setMessage("Masukkan IP Tailscale HP Sender (100.x.y.z) untuk akses beda jaringan / Symmetric NAT.")
+            .setView(input)
+            .setPositiveButton("Konek") { _, _ ->
+                val ip = input.text.toString().trim()
+                prefs.edit().putString(KEY_MANUAL_IP, ip).apply()
+                if (ip.isEmpty()) {
+                    senderAddress = null
+                    updateIpButtonUi("")
+                    startViewerDiscoveryAndConnect()
+                } else {
+                    connectToManualIp(ip)
+                }
+            }
+            .setNeutralButton("Reset Lokal") { _, _ ->
+                prefs.edit().remove(KEY_MANUAL_IP).apply()
+                senderAddress = null
+                updateIpButtonUi("")
+                startViewerDiscoveryAndConnect()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun connectToManualIp(ip: String) {
+        updateIpButtonUi(ip)
+        ioExecutor.execute {
+            try {
+                val addr = InetAddress.getByName(ip)
+                senderAddress = addr
+                connectViewerControl(addr)
+                connectViewerVideo(addr)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun updateIpButtonUi(ip: String) {
+        mainHandler.post {
+            if (ip.isEmpty()) {
+                ipButton.background = createPillBackground(
+                    Color.WHITE,
+                    Color.parseColor("#F8FAFC"),
+                    Color.WHITE
+                )
+                ipLabel.setTextColor(Color.parseColor("#334155"))
+                ipLabel.text = "IP"
+            } else {
+                ipButton.background = createPillBackground(
+                    Color.parseColor("#5856D6"),
+                    Color.parseColor("#5856D6"),
+                    Color.parseColor("#5856D6")
+                )
+                ipLabel.setTextColor(Color.WHITE)
+                ipLabel.text = "VPN"
+            }
+        }
     }
 
     private fun showFocusIndicator(x: Float, y: Float) {
@@ -917,79 +1045,58 @@ class MainActivity : Activity() {
         }
         isSenderStreaming.set(true)
         updateSenderButtonUi(true)
+        startKeepAliveService()
         startSenderAudioStream()
 
-        val st = senderPreviewView.surfaceTexture
-        if (st != null) {
-            openAndStartCamera(st)
-        } else {
-            senderPreviewView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    if (isSenderStreaming.get()) {
-                        openAndStartCamera(surface)
-                    }
-                }
-
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
-                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
-            }
+        // Gunakan offscreen SurfaceTexture(0) agar kamera tetap kirim frame saat layar mati
+        val st = offscreenSurfaceTexture ?: SurfaceTexture(0).also {
+            offscreenSurfaceTexture = it
         }
+        openAndStartCamera(st)
     }
 
     private fun openAndStartCamera(surfaceTexture: SurfaceTexture) {
         try {
-            val cam = Camera.open(Camera.CameraInfo.CAMERA_FACING_BACK)
+            val cam = Camera.open()
             legacyCamera = cam
             val params = cam.parameters
 
-            val sizes = params.supportedPreviewSizes
-            val exact720 = sizes.firstOrNull { it.width == 1280 && it.height == 720 }
-            val fallback16x9 = sizes
-                .filter { it.width <= 1280 && abs((it.width.toFloat() / it.height) - (16f / 9f)) < 0.05f }
-                .maxByOrNull { it.width * it.height }
-            val bestSize = exact720 ?: fallback16x9 ?: sizes.maxByOrNull { it.width * it.height }
-            if (bestSize != null) {
-                previewWidth = bestSize.width
-                previewHeight = bestSize.height
-                params.setPreviewSize(previewWidth, previewHeight)
-            }
+            val bestSize = params.supportedPreviewSizes
+                .filter { it.width >= 640 && it.height >= 360 }
+                .minByOrNull { abs(it.width - 1280) + abs(it.height - 720) }
+                ?: params.supportedPreviewSizes.first()
 
-            val fpsRanges = params.supportedPreviewFpsRange
-            val dynamicRange = fpsRanges
-                .filter { it[1] >= 24000 }
-                .minByOrNull { it[0] }
-                ?: fpsRanges.firstOrNull()
-            if (dynamicRange != null) {
-                params.setPreviewFpsRange(dynamicRange[0], dynamicRange[1])
-            }
-
-            val focusModes = params.supportedFocusModes
-            when {
-                focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) ->
-                    params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
-                focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) ->
-                    params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO) ->
-                    params.focusMode = Camera.Parameters.FOCUS_MODE_AUTO
-            }
-
+            previewWidth = bestSize.width
+            previewHeight = bestSize.height
+            params.setPreviewSize(previewWidth, previewHeight)
             params.previewFormat = ImageFormat.NV21
+            if (params.supportedFocusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
+                params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+            }
             cam.parameters = params
-            cam.setPreviewTexture(surfaceTexture)
 
             if (senderCodecMode != VideoCodecMode.JPEG) {
                 setupVideoEncoder(previewWidth, previewHeight)
             }
 
+            cam.setPreviewTexture(surfaceTexture)
             cam.setPreviewCallback { data, _ ->
-                if (data == null || !isSenderStreaming.get()) return@setPreviewCallback
-                val copy = data.copyOf()
-                videoEncodeExecutor.execute {
-                    if (senderCodecMode == VideoCodecMode.JPEG) {
-                        encodeAndSendJpeg(copy, previewWidth, previewHeight)
-                    } else {
-                        encodeAndSendFrame(copy, previewWidth, previewHeight)
+                if (isSenderStreaming.get() && data != null) {
+                    val copy = data.copyOf()
+                    val w = previewWidth
+                    val h = previewHeight
+                    videoEncodeExecutor.execute {
+                        if (senderCodecMode == VideoCodecMode.JPEG) {
+                            try {
+                                val yuv = YuvImage(copy, ImageFormat.NV21, w, h, null)
+                                val baos = ByteArrayOutputStream()
+                                yuv.compressToJpeg(Rect(0, 0, w, h), JPEG_QUALITY, baos)
+                                sendVideoPacket(3, baos.toByteArray())
+                            } catch (_: Exception) {
+                            }
+                        } else {
+                            encodeAndSendFrame(copy, w, h)
+                        }
                     }
                 }
             }
@@ -999,13 +1106,21 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun encodeAndSendJpeg(nv21: ByteArray, width: Int, height: Int) {
+    private fun startKeepAliveService() {
         try {
-            val yuv = YuvImage(nv21, ImageFormat.NV21, width, height, null)
-            val baos = ByteArrayOutputStream()
-            yuv.compressToJpeg(Rect(0, 0, width, height), JPEG_QUALITY, baos)
-            val jpegBytes = baos.toByteArray()
-            sendVideoPacket(3, jpegBytes)
+            val intent = Intent(this, CctvService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopKeepAliveService() {
+        try {
+            stopService(Intent(this, CctvService::class.java))
         } catch (_: Exception) {
         }
     }
@@ -1119,6 +1234,7 @@ class MainActivity : Activity() {
         isSenderStreaming.set(false)
         stopSenderAudioStream()
         releaseVideoEncoder()
+        stopKeepAliveService()
         mainHandler.post {
             updateSenderButtonUi(false)
         }
@@ -1129,6 +1245,11 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
         legacyCamera = null
+        try {
+            offscreenSurfaceTexture?.release()
+        } catch (_: Exception) {
+        }
+        offscreenSurfaceTexture = null
     }
 
     // =========================================================================
@@ -1531,5 +1652,80 @@ class MainActivity : Activity() {
             viewerAudioReceiveSocket?.close()
         } catch (_: Exception) {
         }
+    }
+
+    // =========================================================================
+    // FOREGROUND SERVICE + WAKELOCK + WIFILOCK (ANTI-KILL SAAT LAYAR MATI)
+    // =========================================================================
+
+    class CctvService : Service() {
+        private var wakeLock: PowerManager.WakeLock? = null
+        private var wifiLock: WifiManager.WifiLock? = null
+
+        override fun onCreate() {
+            super.onCreate()
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "apphd:cctv_wake").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "apphd:cctv_wifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+
+        override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+            val channelId = "cctv_service_channel"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = getSystemService(NotificationManager::class.java)
+                val channel = NotificationChannel(
+                    channelId,
+                    "CCTV Streaming Aktif",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+                manager?.createNotificationChannel(channel)
+            }
+
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, channelId)
+            } else {
+                Notification.Builder(this)
+            }
+            val notification = builder
+                .setContentTitle("CCTV Aktif")
+                .setContentText("Kamera & audio tetap berjalan saat layar mati")
+                .setSmallIcon(android.R.drawable.ic_menu_camera)
+                .setOngoing(true)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    1001,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(1001, notification)
+            }
+            return START_STICKY
+        }
+
+        override fun onDestroy() {
+            try {
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                if (wifiLock?.isHeld == true) wifiLock?.release()
+            } catch (_: Exception) {
+            }
+            super.onDestroy()
+        }
+
+        override fun onBind(intent: Intent?): IBinder? = null
     }
 }
