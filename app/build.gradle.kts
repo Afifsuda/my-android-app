@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.app"
+    namespace = "com.andro.cctv"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.example.app"
+        applicationId = "com.andro.cctv"
         minSdk = 30
         targetSdk = 37
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
@@ -55,5 +55,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
 }
