@@ -418,9 +418,9 @@ internal fun MainActivity.buildEditorScreen() {
     toolbar.addView(toolbarIconBtn(R.drawable.tb_right, iconActive) { moveCursor(1) })
     toolbar.addView(toolbarIconBtn(R.drawable.tb_save, iconActive) { saveCurrentFile() })
     previewBtnWrap = toolbarIconBtn(R.drawable.tb_preview, Color.parseColor(if (isDark) "#34D399" else "#059669")) {
-        if (activeTemplateId == "kotlin") openKotlinNativePreview() else openWebLivePreview()
+        openWebLivePreview()
     }.apply {
-        visibility = if (activeTemplateId == "web" || activeTemplateId == "kotlin") View.VISIBLE else View.GONE
+        visibility = if (activeTemplateId == "web") View.VISIBLE else View.GONE
     }
     toolbar.addView(previewBtnWrap)
     toolbar.addView(toolbarIconBtn(R.drawable.tb_run, iconActive) {
