@@ -1081,7 +1081,7 @@ internal fun MainActivity.enterEditorForProject(entry: JSONObject) {
     editorScreen.visibility = View.VISIBLE
     openFile(firstPath)
     if (_isInit_previewBtnWrap()) {
-        previewBtnWrap.visibility = if (activeTemplateId == "web" || activeTemplateId == "kotlin") View.VISIBLE else View.GONE
+        previewBtnWrap.visibility = if (activeTemplateId == "web") View.VISIBLE else View.GONE
     }
     renderFileTree()
     renderTabs()
