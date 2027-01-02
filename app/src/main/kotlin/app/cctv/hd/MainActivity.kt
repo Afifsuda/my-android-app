@@ -560,7 +560,7 @@ class MainActivity : Activity() {
                 Color.WHITE
             )
             addView(senderStreamIcon)
-            addView(View(this@MainActivity), LinearLayout.LayoutParams(UiComponents.dp(this, 8), oneDp))
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(UiComponents.dp(this@MainActivity, 8), oneDp))
             addView(senderStreamLabel)
             setOnClickListener { toggleSenderStreaming() }
         }
