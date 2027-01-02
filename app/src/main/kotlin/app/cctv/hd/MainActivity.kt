@@ -176,6 +176,9 @@ class MainActivity : Activity() {
     @Volatile private var videoDecoder: MediaCodec? = null
     @Volatile private var isDecoderConfigured = false
     private val isJpegRendering = AtomicBoolean(false)
+    private val isEncodingFrame = AtomicBoolean(false)
+    private var nv21Buffer: ByteArray? = null
+    private var nv12Buffer: ByteArray? = null
     private val encoderLock = Any()
     private val decoderLock = Any()
     private var encoderStartTimeNs = 0L
@@ -1126,20 +1129,26 @@ class MainActivity : Activity() {
             cam.setPreviewTexture(surfaceTexture)
             cam.setPreviewCallback { data, _ ->
                 if (isSenderStreaming.get() && data != null) {
-                    val copy = data.copyOf()
+                    // Skip frame baru jika frame sebelumnya masih diproses agar antrean RAM tidak menumpuk
+                    if (!isEncodingFrame.compareAndSet(false, true)) return@setPreviewCallback
                     val w = previewWidth
                     val h = previewHeight
+                    val buf = nv21Buffer?.takeIf { it.size == data.size }
+                        ?: ByteArray(data.size).also { nv21Buffer = it }
+                    System.arraycopy(data, 0, buf, 0, data.size)
                     videoEncodeExecutor.execute {
-                        if (senderCodecMode == VideoCodecMode.JPEG) {
-                            try {
-                                val yuv = YuvImage(copy, ImageFormat.NV21, w, h, null)
+                        try {
+                            if (senderCodecMode == VideoCodecMode.JPEG) {
+                                val yuv = YuvImage(buf, ImageFormat.NV21, w, h, null)
                                 val baos = ByteArrayOutputStream()
                                 yuv.compressToJpeg(Rect(0, 0, w, h), JPEG_QUALITY, baos)
                                 sendVideoPacket(3, baos.toByteArray())
-                            } catch (_: Exception) {
+                            } else {
+                                encodeAndSendFrame(buf, w, h)
                             }
-                        } else {
-                            encodeAndSendFrame(copy, w, h)
+                        } catch (_: Exception) {
+                        } finally {
+                            isEncodingFrame.set(false)
                         }
                     }
                 }
@@ -1253,6 +1262,7 @@ class MainActivity : Activity() {
 
     private fun stopSenderStreaming() {
         isSenderStreaming.set(false)
+        isEncodingFrame.set(false)
         stopSenderAudioStream()
         // Stop kamera dulu agar tidak ada callback frame baru saat encoder dilepas
         try {
@@ -1430,7 +1440,8 @@ class MainActivity : Activity() {
 
     private fun nv21ToNv12(nv21: ByteArray, width: Int, height: Int): ByteArray {
         val frameSize = width * height
-        val nv12 = ByteArray(nv21.size)
+        val nv12 = nv12Buffer?.takeIf { it.size == nv21.size }
+            ?: ByteArray(nv21.size).also { nv12Buffer = it }
         System.arraycopy(nv21, 0, nv12, 0, frameSize)
         var i = frameSize
         while (i < nv21.size - 1) {
