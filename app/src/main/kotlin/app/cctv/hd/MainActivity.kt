@@ -942,39 +942,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun getSenderDisplayRotationDeg(): Int {
-        return try {
-            val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display?.rotation ?: Surface.ROTATION_0
-            } else {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay.rotation
-            }
-            when (rot) {
-                Surface.ROTATION_90 -> 90
-                Surface.ROTATION_180 -> 180
-                Surface.ROTATION_270 -> 270
-                else -> 0
-            }
-        } catch (_: Exception) {
-            0
-        }
-    }
-
-    private fun sendSenderRotation() {
-        val deg = getSenderDisplayRotationDeg()
-        ioExecutor.execute {
-            try {
-                senderControlWriter?.apply {
-                    write("ROT:$deg")
-                    newLine()
-                    flush()
-                }
-            } catch (_: Exception) {
-            }
-        }
-    }
-
     private fun connectViewerControl(address: InetAddress) {
         ioExecutor.execute {
             try {
