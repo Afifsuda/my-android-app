@@ -86,11 +86,21 @@ class MainActivity : Activity() {
         private const val SENDER_AUDIO_PORT = 45458
         private const val DISCOVERY_MSG = "CCTV_SENDER_HERE"
 
-        // 48kHz sesuai laju sampel output perangkat
-        private const val SAMPLE_RATE = 48000
+        // Audio 16kHz PCM 16-bit mono (20ms frame = 640 byte)
+        private const val SAMPLE_RATE = 16000
+        private const val AUDIO_CHUNK_BYTES = 640
+
         private const val VIDEO_MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC
         private const val VIDEO_MIME_HEVC = MediaFormat.MIMETYPE_VIDEO_HEVC
-        private const val TARGET_BITRATE = 4_000_000
+
+        // Rentang bitrate dinamis (adaptif terhadap kecepatan kirim jaringan)
+        private const val MIN_BITRATE = 400_000        // 400 kbps (jaringan lambat)
+        private const val INITIAL_BITRATE = 1_500_000  // 1.5 Mbps (awal)
+        private const val MAX_BITRATE = 8_000_000      // 8.0 Mbps (maksimal, jaringan lancar)
+        private const val BITRATE_STEP_UP = 500_000
+        private const val BITRATE_STEP_DOWN = 600_000
+        private const val BITRATE_ADJUST_INTERVAL_MS = 1500L
+
         private const val TARGET_FPS = 30
         private const val I_FRAME_INTERVAL = 1
         private const val JPEG_QUALITY = 80
@@ -153,6 +163,12 @@ class MainActivity : Activity() {
     @Volatile private var videoServerSocket: ServerSocket? = null
     @Volatile private var videoOutputStream: DataOutputStream? = null
     private val videoLock = Any()
+
+    // Dynamic Bitrate State
+    @Volatile private var currentBitrate = INITIAL_BITRATE
+    @Volatile private var lastBitrateAdjustTimeMs = 0L
+    @Volatile private var slowSendCount = 0
+    @Volatile private var fastSendCount = 0
 
     // Audio State
     @Volatile private var senderAudioReceiveSocket: DatagramSocket? = null
@@ -1185,6 +1201,10 @@ class MainActivity : Activity() {
     private fun setupVideoEncoder(width: Int, height: Int) {
         releaseVideoEncoder()
         encoderConfigBytes = null
+        currentBitrate = INITIAL_BITRATE
+        slowSendCount = 0
+        fastSendCount = 0
+        lastBitrateAdjustTimeMs = System.currentTimeMillis()
         encoderStartTimeNs = System.nanoTime()
 
         val format = MediaFormat.createVideoFormat(activeSenderMime, width, height).apply {
@@ -1192,7 +1212,11 @@ class MainActivity : Activity() {
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, TARGET_BITRATE)
+            setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
+            setInteger(
+                MediaFormat.KEY_BITRATE_MODE,
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+            )
             setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FPS)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
         }
@@ -1202,6 +1226,52 @@ class MainActivity : Activity() {
         codec.start()
         synchronized(encoderLock) {
             videoEncoder = codec
+        }
+    }
+
+    /**
+     * Menyesuaikan bitrate encoder secara dinamis berdasarkan latensi pengiriman TCP.
+     */
+    private fun adjustDynamicBitrate(sendDurationMs: Long) {
+        if (senderCodecMode == VideoCodecMode.JPEG) return
+
+        // > 25ms menandakan antrean buffer TCP mulai penuh (jaringan melambat)
+        if (sendDurationMs > 25L) {
+            slowSendCount++
+            fastSendCount = 0
+        } else if (sendDurationMs < 8L) {
+            fastSendCount++
+            slowSendCount = 0
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastBitrateAdjustTimeMs < BITRATE_ADJUST_INTERVAL_MS) return
+
+        val newBitrate = when {
+            slowSendCount >= 3 -> (currentBitrate - BITRATE_STEP_DOWN).coerceAtLeast(MIN_BITRATE)
+            fastSendCount >= 15 -> (currentBitrate + BITRATE_STEP_UP).coerceAtMost(MAX_BITRATE)
+            else -> currentBitrate
+        }
+
+        if (newBitrate != currentBitrate) {
+            currentBitrate = newBitrate
+            lastBitrateAdjustTimeMs = now
+            slowSendCount = 0
+            fastSendCount = 0
+            applyEncoderBitrate(newBitrate)
+        }
+    }
+
+    private fun applyEncoderBitrate(bitrateBps: Int) {
+        synchronized(encoderLock) {
+            val encoder = videoEncoder ?: return
+            try {
+                val params = Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps)
+                }
+                encoder.setParameters(params)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -1428,11 +1498,14 @@ class MainActivity : Activity() {
     private fun sendVideoPacket(type: Int, data: ByteArray) {
         synchronized(videoLock) {
             val out = videoOutputStream ?: return
+            val startNs = System.nanoTime()
             try {
                 out.writeByte(type)
                 out.writeInt(data.size)
                 out.write(data)
                 out.flush()
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                adjustDynamicBitrate(elapsedMs)
             } catch (_: Exception) {
                 try {
                     out.close()
@@ -1458,7 +1531,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // AUDIO: SENDER & VIEWER (48kHz PCM)
+    // AUDIO: SENDER & VIEWER (16kHz PCM)
     // =========================================================================
 
     private fun startSenderAudioReceiver() {
@@ -1468,10 +1541,10 @@ class MainActivity : Activity() {
                 senderAudioTrack = track
                 track.play()
                 val socket = DatagramSocket(VIEWER_AUDIO_PORT).apply {
-                    receiveBufferSize = 65536
+                    receiveBufferSize = 32768
                 }
                 senderAudioReceiveSocket = socket
-                val buf = ByteArray(4096)
+                val buf = ByteArray(2048)
                 while (!isDestroyedFlag.get()) {
                     val packet = DatagramPacket(buf, buf.size)
                     socket.receive(packet)
@@ -1491,10 +1564,10 @@ class MainActivity : Activity() {
                 viewerAudioTrack = track
                 track.play()
                 val socket = DatagramSocket(SENDER_AUDIO_PORT).apply {
-                    receiveBufferSize = 65536
+                    receiveBufferSize = 32768
                 }
                 viewerAudioReceiveSocket = socket
-                val buf = ByteArray(4096)
+                val buf = ByteArray(2048)
                 while (!isDestroyedFlag.get()) {
                     val packet = DatagramPacket(buf, buf.size)
                     socket.receive(packet)
@@ -1523,7 +1596,7 @@ class MainActivity : Activity() {
                     SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBuf * 2, 8192)
+                    maxOf(minBuf * 2, 4096)
                 )
                 if (record.state != AudioRecord.STATE_INITIALIZED) {
                     record.release()
@@ -1532,8 +1605,8 @@ class MainActivity : Activity() {
                 senderAudioRecord = record
                 record.startRecording()
                 DatagramSocket().use { socket ->
-                    socket.sendBufferSize = 65536
-                    val buf = ByteArray(1920)
+                    socket.sendBufferSize = 32768
+                    val buf = ByteArray(AUDIO_CHUNK_BYTES)
                     while (!isDestroyedFlag.get() && isSenderAudioStreaming.get()) {
                         val read = record.read(buf, 0, buf.size)
                         val addr = viewerAddress
@@ -1582,7 +1655,7 @@ class MainActivity : Activity() {
                     SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBuf * 2, 8192)
+                    maxOf(minBuf * 2, 4096)
                 )
                 if (record.state != AudioRecord.STATE_INITIALIZED) {
                     record.release()
@@ -1601,8 +1674,8 @@ class MainActivity : Activity() {
                 }
                 record.startRecording()
                 DatagramSocket().use { socket ->
-                    socket.sendBufferSize = 65536
-                    val buf = ByteArray(1920)
+                    socket.sendBufferSize = 32768
+                    val buf = ByteArray(AUDIO_CHUNK_BYTES)
                     while (!isDestroyedFlag.get() && isViewerMicActive.get()) {
                         val read = record.read(buf, 0, buf.size)
                         val addr = senderAddress
@@ -1666,7 +1739,7 @@ class MainActivity : Activity() {
                 .setSampleRate(SAMPLE_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .build(),
-            maxOf(minBuf * 2, 8192),
+            maxOf(minBuf * 2, 4096),
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE
         )
