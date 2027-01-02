@@ -119,6 +119,7 @@ class MainActivity : Activity() {
 
     @Volatile private var viewerCodecMode: VideoCodecMode = VideoCodecMode.AVC
     @Volatile private var senderCodecMode: VideoCodecMode = VideoCodecMode.AVC
+
     // UI Root & Screens
     private lateinit var rootContainer: FrameLayout
     private lateinit var viewerScreen: FrameLayout
@@ -504,14 +505,17 @@ class MainActivity : Activity() {
                 }
                 viewerCodecMode = nextMode
                 updateCodecButtonUi(nextMode)
+                // Reset decoder segera agar frame dari codec lama tidak nyangkut ke decoder baru
+                releaseVideoDecoder()
+                lastCsdBytes = null
                 if (nextMode == VideoCodecMode.JPEG) {
                     viewerVideoView.visibility = View.GONE
                     viewerJpegView.visibility = View.VISIBLE
-                    releaseVideoDecoder()
                     sendControlCommand("CODEC:JPEG")
                 } else {
                     viewerJpegView.visibility = View.GONE
                     viewerVideoView.visibility = View.VISIBLE
+                    activeViewerMime = if (nextMode == VideoCodecMode.HEVC) VIDEO_MIME_HEVC else VIDEO_MIME_AVC
                     sendControlCommand(if (nextMode == VideoCodecMode.HEVC) "CODEC:HEVC" else "CODEC:AVC")
                 }
             }
@@ -1207,7 +1211,7 @@ class MainActivity : Activity() {
             val encoder = videoEncoder ?: return
             try {
                 val nv12 = nv21ToNv12(nv21, width, height)
-                val inputIndex = encoder.dequeueInputBuffer(0)
+                val inputIndex = encoder.dequeueInputBuffer(10000)
                 if (inputIndex >= 0) {
                     val inputBuffer = encoder.getInputBuffer(inputIndex)
                     inputBuffer?.clear()
@@ -1314,7 +1318,8 @@ class MainActivity : Activity() {
                                 0, 2 -> {
                                     activeViewerMime = if (type == 2) VIDEO_MIME_HEVC else VIDEO_MIME_AVC
                                     lastCsdBytes = data
-                                    if (viewerCodecMode != VideoCodecMode.JPEG) {
+                                    val expectedMode = if (type == 2) VideoCodecMode.HEVC else VideoCodecMode.AVC
+                                    if (viewerCodecMode == expectedMode) {
                                         configureVideoDecoder(data)
                                     }
                                 }
@@ -1385,7 +1390,7 @@ class MainActivity : Activity() {
             val decoder = videoDecoder ?: return
             if (!isDecoderConfigured) return
             try {
-                val inputIndex = decoder.dequeueInputBuffer(5000)
+                val inputIndex = decoder.dequeueInputBuffer(15000)
                 if (inputIndex >= 0) {
                     val inputBuffer = decoder.getInputBuffer(inputIndex)
                     inputBuffer?.clear()
