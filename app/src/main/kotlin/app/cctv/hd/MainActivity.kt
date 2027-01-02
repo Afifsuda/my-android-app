@@ -1182,31 +1182,10 @@ class MainActivity : Activity() {
             setInteger(MediaFormat.KEY_BIT_RATE, TARGET_BITRATE)
             setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FPS)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
-            // Flag low-latency & prioritas realtime agar hardware tidak menahan frame
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setInteger(MediaFormat.KEY_LATENCY, 0)
-            }
         }
 
         val codec = MediaCodec.createEncoderByType(activeSenderMime)
-        try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        } catch (_: Exception) {
-            // Fallback tanpa KEY_LATENCY/KEY_PRIORITY jika driver chipset menolak
-            val fallbackFormat = MediaFormat.createVideoFormat(activeSenderMime, width, height).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
-                )
-                setInteger(MediaFormat.KEY_BIT_RATE, TARGET_BITRATE)
-                setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FPS)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
-            }
-            codec.configure(fallbackFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        }
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         codec.start()
         synchronized(encoderLock) {
             videoEncoder = codec
@@ -1379,9 +1358,6 @@ class MainActivity : Activity() {
             try {
                 val format = MediaFormat.createVideoFormat(activeViewerMime, 1280, 720).apply {
                     setByteBuffer("csd-0", ByteBuffer.wrap(csd))
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                    }
                 }
                 val decoder = MediaCodec.createDecoderByType(activeViewerMime)
                 decoder.configure(format, surface, null, 0)
@@ -1399,8 +1375,7 @@ class MainActivity : Activity() {
             val decoder = videoDecoder ?: return
             if (!isDecoderConfigured) return
             try {
-                // Non-blocking (0 ms) agar tidak menahan antrean frame lama
-                val inputIndex = decoder.dequeueInputBuffer(0)
+                val inputIndex = decoder.dequeueInputBuffer(5000)
                 if (inputIndex >= 0) {
                     val inputBuffer = decoder.getInputBuffer(inputIndex)
                     inputBuffer?.clear()
@@ -1411,7 +1386,6 @@ class MainActivity : Activity() {
                 val info = MediaCodec.BufferInfo()
                 var outputIndex = decoder.dequeueOutputBuffer(info, 0)
                 while (outputIndex >= 0) {
-                    // Langsung render frame terbaru
                     decoder.releaseOutputBuffer(outputIndex, true)
                     outputIndex = decoder.dequeueOutputBuffer(info, 0)
                 }
