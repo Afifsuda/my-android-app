@@ -897,6 +897,62 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }
+
+        ioExecutor.execute {
+            try {
+                val server = ServerSocket(VIDEO_PORT)
+                videoServerSocket = server
+                while (!isDestroyedFlag.get()) {
+                    val client = server.accept()
+                    client.tcpNoDelay = true
+                    synchronized(videoLock) {
+                        try {
+                            videoOutputStream?.close()
+                        } catch (_: Exception) {
+                        }
+                        videoOutputStream = DataOutputStream(client.getOutputStream())
+                        encoderConfigBytes?.let { cfg ->
+                            try {
+                                val cfgType = if (activeSenderMime == VIDEO_MIME_HEVC) 2 else 0
+                                videoOutputStream?.writeByte(cfgType)
+                                videoOutputStream?.writeInt(cfg.size)
+                                videoOutputStream?.write(cfg)
+                                videoOutputStream?.flush()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun startViewerDiscoveryAndConnect() {
+        ioExecutor.execute {
+            try {
+                val socket = DatagramSocket(DISCOVERY_PORT)
+                socket.broadcast = true
+                discoverySocket = socket
+                val buf = ByteArray(256)
+                while (!isDestroyedFlag.get()) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    socket.receive(packet)
+                    val msg = String(packet.data, 0, packet.length)
+                    if (msg == DISCOVERY_MSG) {
+                        val addr = packet.address
+                        if (senderAddress != addr) {
+                            senderAddress = addr
+                            connectViewerControl(addr)
+                            connectViewerVideo(addr)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun getSenderDisplayRotationDeg(): Int {
         return try {
             val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1308,17 +1364,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun connectViewerControl(address: InetAddress) {
-        ioExecutor.execute {
-            try {
-                val socket = Socket(address, CONTROL_PORT)
-                controlWriter = BufferedWriter(OutputStreamWriter(socket.getOutputStream()))
-            } catch (_: Exception) {
-                controlWriter = null
-            }
-        }
-    }
-
     private fun sendControlCommand(cmd: String) {
         ioExecutor.execute {
             try {
@@ -1458,6 +1503,210 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun sendVideoPacket(type: Int, data: ByteArray) {
+        synchronized(videoLock) {
+            val out = videoOutputStream ?: return
+            try {
+                out.writeByte(type)
+                out.writeInt(data.size)
+                out.write(data)
+                out.flush()
+            } catch (_: Exception) {
+                try {
+                    out.close()
+                } catch (_: Exception) {
+                }
+                videoOutputStream = null
+            }
+        }
+    }
+
+    private fun nv21ToNv12(nv21: ByteArray, width: Int, height: Int): ByteArray {
+        val frameSize = width * height
+        val nv12 = ByteArray(nv21.size)
+        System.arraycopy(nv21, 0, nv12, 0, frameSize)
+        var i = frameSize
+        while (i < nv21.size - 1) {
+            nv12[i] = nv21[i + 1]
+            nv12[i + 1] = nv21[i]
+            i += 2
+        }
+        return nv12
+    }
+
+    // =========================================================================
+    // AUDIO: SENDER & VIEWER (48kHz PCM)
+    // =========================================================================
+
+    private fun startSenderAudioReceiver() {
+        ioExecutor.execute {
+            try {
+                val track = createPcmAudioTrack()
+                senderAudioTrack = track
+                track.play()
+                val socket = DatagramSocket(VIEWER_AUDIO_PORT)
+                senderAudioReceiveSocket = socket
+                val buf = ByteArray(4096)
+                while (!isDestroyedFlag.get()) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    socket.receive(packet)
+                    track.write(packet.data, 0, packet.length)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun startViewerAudioReceiver() {
+        ioExecutor.execute {
+            try {
+                val track = createPcmAudioTrack()
+                viewerAudioTrack = track
+                track.play()
+                val socket = DatagramSocket(SENDER_AUDIO_PORT)
+                viewerAudioReceiveSocket = socket
+                val buf = ByteArray(4096)
+                while (!isDestroyedFlag.get()) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    socket.receive(packet)
+                    if (!isViewerMicActive.get()) {
+                        track.write(packet.data, 0, packet.length)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startSenderAudioStream() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        if (isSenderAudioStreaming.getAndSet(true)) return
+        ioExecutor.execute {
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val record = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf, 4096)
+                )
+                senderAudioRecord = record
+                record.startRecording()
+                DatagramSocket().use { socket ->
+                    val buf = ByteArray(2048)
+                    while (!isDestroyedFlag.get() && isSenderAudioStreaming.get()) {
+                        val read = record.read(buf, 0, buf.size)
+                        val addr = viewerAddress
+                        if (read > 0 && addr != null) {
+                            try {
+                                socket.send(DatagramPacket(buf, read, addr, SENDER_AUDIO_PORT))
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                stopSenderAudioStream()
+            }
+        }
+    }
+
+    private fun stopSenderAudioStream() {
+        isSenderAudioStreaming.set(false)
+        try {
+            senderAudioRecord?.stop()
+            senderAudioRecord?.release()
+        } catch (_: Exception) {
+        }
+        senderAudioRecord = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startViewerMic() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestNeededPermissions()
+            return
+        }
+        isViewerMicActive.set(true)
+        updateMicButtonUi(true)
+        ioExecutor.execute {
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val record = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf, 4096)
+                )
+                viewerAudioRecord = record
+                if (AcousticEchoCanceler.isAvailable()) {
+                    viewerEchoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    viewerNoiseSuppressor = NoiseSuppressor.create(record.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                }
+                record.startRecording()
+                DatagramSocket().use { socket ->
+                    val buf = ByteArray(2048)
+                    while (!isDestroyedFlag.get() && isViewerMicActive.get()) {
+                        val read = record.read(buf, 0, buf.size)
+                        val addr = senderAddress
+                        if (read > 0 && addr != null) {
+                            try {
+                                socket.send(DatagramPacket(buf, read, addr, VIEWER_AUDIO_PORT))
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                stopViewerMic()
+            }
+        }
+    }
+
+    private fun stopViewerMic() {
+        isViewerMicActive.set(false)
+        mainHandler.post { updateMicButtonUi(false) }
+        try {
+            viewerAudioRecord?.stop()
+            viewerAudioRecord?.release()
+        } catch (_: Exception) {
+        }
+        viewerAudioRecord = null
+        releaseViewerAudioFx()
+    }
+
+    private fun releaseViewerAudioFx() {
+        try {
+            viewerEchoCanceler?.release()
+        } catch (_: Exception) {
+        }
+        viewerEchoCanceler = null
+        try {
+            viewerNoiseSuppressor?.release()
+        } catch (_: Exception) {
+        }
+        viewerNoiseSuppressor = null
     }
 
     // =========================================================================
