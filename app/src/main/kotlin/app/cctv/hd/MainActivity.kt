@@ -119,7 +119,7 @@ class MainActivity : Activity() {
 
     @Volatile private var viewerCodecMode: VideoCodecMode = VideoCodecMode.AVC
     @Volatile private var senderCodecMode: VideoCodecMode = VideoCodecMode.AVC
-
+    @Volatile private var remoteRotationDeg: Int = 0
     // UI Root & Screens
     private lateinit var rootContainer: FrameLayout
     private lateinit var viewerScreen: FrameLayout
@@ -148,6 +148,7 @@ class MainActivity : Activity() {
     @Volatile private var senderAddress: InetAddress? = null
     @Volatile private var viewerAddress: InetAddress? = null
     @Volatile private var controlWriter: BufferedWriter? = null
+    @Volatile private var senderControlWriter: BufferedWriter? = null
     @Volatile private var discoverySocket: DatagramSocket? = null
     @Volatile private var controlServerSocket: ServerSocket? = null
     @Volatile private var videoServerSocket: ServerSocket? = null
@@ -176,6 +177,9 @@ class MainActivity : Activity() {
     @Volatile private var viewerSurface: Surface? = null
     @Volatile private var videoDecoder: MediaCodec? = null
     @Volatile private var isDecoderConfigured = false
+    private val isJpegRendering = AtomicBoolean(false)
+    private val encoderLock = Any()
+    private val decoderLock = Any()
     private var encoderStartTimeNs = 0L
 
     private val currentMode: ScreenMode
@@ -240,6 +244,9 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         enableImmersiveFullscreen()
+        if (currentMode == ScreenMode.SCREEN_SENDER) {
+            sendSenderRotation()
+        }
         if (::viewerVideoView.isInitialized) {
             viewerVideoView.requestLayout()
         }
@@ -879,43 +886,83 @@ class MainActivity : Activity() {
                 while (!isDestroyedFlag.get()) {
                     val client = server.accept()
                     viewerAddress = client.inetAddress
+                    try {
+                        senderControlWriter = BufferedWriter(OutputStreamWriter(client.getOutputStream()))
+                    } catch (_: Exception) {
+                        senderControlWriter = null
+                    }
+                    sendSenderRotation()
                     ioExecutor.execute { handleControlClient(client) }
                 }
             } catch (_: Exception) {
             }
         }
+    private fun getSenderDisplayRotationDeg(): Int {
+        return try {
+            val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.rotation ?: Surface.ROTATION_0
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.rotation
+            }
+            when (rot) {
+                Surface.ROTATION_90 -> 90
+                Surface.ROTATION_180 -> 180
+                Surface.ROTATION_270 -> 270
+                else -> 0
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
 
+    private fun sendSenderRotation() {
+        val deg = getSenderDisplayRotationDeg()
         ioExecutor.execute {
             try {
-                val server = ServerSocket(VIDEO_PORT)
-                videoServerSocket = server
-                while (!isDestroyedFlag.get()) {
-                    val client = server.accept()
-                    viewerAddress = client.inetAddress
-                    client.tcpNoDelay = true
-                    synchronized(videoLock) {
-                        try {
-                            videoOutputStream?.close()
-                        } catch (_: Exception) {
-                        }
-                        val out = DataOutputStream(client.getOutputStream())
-                        videoOutputStream = out
-                        if (senderCodecMode != VideoCodecMode.JPEG) {
-                            encoderConfigBytes?.let { cfg ->
-                                try {
-                                    val cfgType = if (activeSenderMime == VIDEO_MIME_HEVC) 2 else 0
-                                    out.writeByte(cfgType)
-                                    out.writeInt(cfg.size)
-                                    out.write(cfg)
-                                    out.flush()
-                                } catch (_: Exception) {
-                                }
-                            }
-                        }
-                    }
+                senderControlWriter?.apply {
+                    write("ROT:$deg")
+                    newLine()
+                    flush()
                 }
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun connectViewerControl(address: InetAddress) {
+        ioExecutor.execute {
+            try {
+                val socket = Socket(address, CONTROL_PORT)
+                controlWriter = BufferedWriter(OutputStreamWriter(socket.getOutputStream()))
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                while (!isDestroyedFlag.get() && !socket.isClosed) {
+                    val line = reader.readLine() ?: break
+                    if (line.startsWith("ROT:")) {
+                        val deg = line.removePrefix("ROT:").toIntOrNull() ?: 0
+                        applyRemoteRotation(deg)
+                    }
+                }
+            } catch (_: Exception) {
+                controlWriter = null
+            }
+        }
+    }
+
+    private fun applyRemoteRotation(senderDeg: Int) {
+        remoteRotationDeg = senderDeg
+        val viewRotation = when (senderDeg) {
+            0 -> 90f     // Portrait normal
+            90 -> 0f     // Landscape normal
+            180 -> 270f  // Portrait terbalik
+            270 -> 180f  // Landscape terbalik
+            else -> 0f
+        }
+        mainHandler.post {
+            viewerVideoView.rotation = viewRotation
+            viewerJpegView.rotation = viewRotation
+            viewerVideoView.requestLayout()
+            viewerJpegView.requestLayout()
         }
     }
 
@@ -1148,106 +1195,100 @@ class MainActivity : Activity() {
             setInteger(MediaFormat.KEY_BIT_RATE, TARGET_BITRATE)
             setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FPS)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
+            // Flag low-latency & prioritas realtime agar hardware tidak menahan frame
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setInteger(MediaFormat.KEY_LATENCY, 0)
+            }
         }
 
         val codec = MediaCodec.createEncoderByType(activeSenderMime)
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        } catch (_: Exception) {
+            // Fallback tanpa KEY_LATENCY/KEY_PRIORITY jika driver chipset menolak
+            val fallbackFormat = MediaFormat.createVideoFormat(activeSenderMime, width, height).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, TARGET_BITRATE)
+                setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FPS)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
+            }
+            codec.configure(fallbackFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
         codec.start()
-        videoEncoder = codec
+        synchronized(encoderLock) {
+            videoEncoder = codec
+        }
     }
 
     private fun encodeAndSendFrame(nv21: ByteArray, width: Int, height: Int) {
-        val encoder = videoEncoder ?: return
-        try {
-            val nv12 = nv21ToNv12(nv21, width, height)
-            val inputIndex = encoder.dequeueInputBuffer(0)
-            if (inputIndex >= 0) {
-                val inputBuffer = encoder.getInputBuffer(inputIndex)
-                inputBuffer?.clear()
-                inputBuffer?.put(nv12)
-                val ptsUs = (System.nanoTime() - encoderStartTimeNs) / 1000L
-                encoder.queueInputBuffer(inputIndex, 0, nv12.size, ptsUs, 0)
-            }
-
-            val bufferInfo = MediaCodec.BufferInfo()
-            var outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)
-            while (outputIndex >= 0) {
-                val outputBuffer = encoder.getOutputBuffer(outputIndex)
-                if (outputBuffer != null && bufferInfo.size > 0) {
-                    val outData = ByteArray(bufferInfo.size)
-                    outputBuffer.position(bufferInfo.offset)
-                    outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                    outputBuffer.get(outData)
-
-                    val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                    val packetType = when {
-                        isConfig && activeSenderMime == VIDEO_MIME_HEVC -> 2
-                        isConfig -> 0
-                        else -> 1
-                    }
-                    if (isConfig) {
-                        encoderConfigBytes = outData
-                    }
-                    sendVideoPacket(packetType, outData)
-                }
-                encoder.releaseOutputBuffer(outputIndex, false)
-                outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun nv21ToNv12(nv21: ByteArray, width: Int, height: Int): ByteArray {
-        val frameSize = width * height
-        val nv12 = ByteArray(nv21.size)
-        System.arraycopy(nv21, 0, nv12, 0, frameSize)
-        var i = frameSize
-        while (i < nv21.size - 1) {
-            nv12[i] = nv21[i + 1]
-            nv12[i + 1] = nv21[i]
-            i += 2
-        }
-        return nv12
-    }
-
-    private fun sendVideoPacket(type: Int, payload: ByteArray) {
-        synchronized(videoLock) {
-            val out = videoOutputStream ?: return
+        if (!isSenderStreaming.get()) return
+        synchronized(encoderLock) {
+            val encoder = videoEncoder ?: return
             try {
-                out.writeByte(type)
-                out.writeInt(payload.size)
-                out.write(payload)
-                out.flush()
-            } catch (_: Exception) {
-                try {
-                    out.close()
-                } catch (_: Exception) {
+                val nv12 = nv21ToNv12(nv21, width, height)
+                val inputIndex = encoder.dequeueInputBuffer(0)
+                if (inputIndex >= 0) {
+                    val inputBuffer = encoder.getInputBuffer(inputIndex)
+                    inputBuffer?.clear()
+                    inputBuffer?.put(nv12)
+                    val ptsUs = (System.nanoTime() - encoderStartTimeNs) / 1000L
+                    encoder.queueInputBuffer(inputIndex, 0, nv12.size, ptsUs, 0)
                 }
-                videoOutputStream = null
+
+                val bufferInfo = MediaCodec.BufferInfo()
+                var outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)
+                while (outputIndex >= 0) {
+                    val outputBuffer = encoder.getOutputBuffer(outputIndex)
+                    if (outputBuffer != null && bufferInfo.size > 0) {
+                        val outData = ByteArray(bufferInfo.size)
+                        outputBuffer.position(bufferInfo.offset)
+                        outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                        outputBuffer.get(outData)
+
+                        val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        val packetType = when {
+                            isConfig && activeSenderMime == VIDEO_MIME_HEVC -> 2
+                            isConfig -> 0
+                            else -> 1
+                        }
+                        if (isConfig) {
+                            encoderConfigBytes = outData
+                        }
+                        sendVideoPacket(packetType, outData)
+                    }
+                    encoder.releaseOutputBuffer(outputIndex, false)
+                    outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)
+                }
+            } catch (_: Exception) {
             }
         }
     }
 
     private fun releaseVideoEncoder() {
-        try {
-            videoEncoder?.stop()
-        } catch (_: Exception) {
+        synchronized(encoderLock) {
+            val enc = videoEncoder
+            videoEncoder = null
+            try {
+                enc?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                enc?.release()
+            } catch (_: Exception) {
+            }
         }
-        try {
-            videoEncoder?.release()
-        } catch (_: Exception) {
-        }
-        videoEncoder = null
     }
 
     private fun stopSenderStreaming() {
         isSenderStreaming.set(false)
         stopSenderAudioStream()
-        releaseVideoEncoder()
-        stopKeepAliveService()
-        mainHandler.post {
-            updateSenderButtonUi(false)
-        }
+        // Stop kamera dulu agar tidak ada callback frame baru saat encoder dilepas
         try {
             legacyCamera?.setPreviewCallback(null)
             legacyCamera?.stopPreview()
@@ -1255,105 +1296,15 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
         legacyCamera = null
-    }
-
-    // =========================================================================
-    // SENDER: AUDIO (SEND TO VIEWER & RECEIVE FROM VIEWER)
-    // =========================================================================
-
-    private fun startSenderAudioStream() {
-        if (isSenderAudioStreaming.get()) return
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
-
-        isSenderAudioStreaming.set(true)
-        ioExecutor.execute {
-            try {
-                val minBuf = AudioRecord.getMinBufferSize(
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                )
-                val recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBuf, 4096)
-                )
-                senderAudioRecord = recorder
-                val buffer = ByteArray(1400)
-                DatagramSocket().use { socket ->
-                    recorder.startRecording()
-                    while (isSenderAudioStreaming.get() && isSenderStreaming.get() && !isDestroyedFlag.get()) {
-                        val read = recorder.read(buffer, 0, buffer.size)
-                        val target = viewerAddress
-                        if (read > 0 && target != null) {
-                            socket.send(DatagramPacket(buffer, read, target, SENDER_AUDIO_PORT))
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                isSenderAudioStreaming.set(false)
-                try {
-                    senderAudioRecord?.stop()
-                    senderAudioRecord?.release()
-                } catch (_: Exception) {
-                }
-                senderAudioRecord = null
-            }
+        // Lepas encoder lewat executor supaya tidak bentrok dengan encodeAndSendFrame
+        try {
+            videoEncodeExecutor.execute { releaseVideoEncoder() }
+        } catch (_: Exception) {
+            releaseVideoEncoder()
         }
-    }
-
-    private fun stopSenderAudioStream() {
-        isSenderAudioStreaming.set(false)
-    }
-
-    private fun startSenderAudioReceiver() {
-        ioExecutor.execute {
-            try {
-                val socket = DatagramSocket(VIEWER_AUDIO_PORT)
-                senderAudioReceiveSocket = socket
-                val track = createPcmAudioTrack()
-                senderAudioTrack = track
-                track.play()
-
-                val buffer = ByteArray(2048)
-                val packet = DatagramPacket(buffer, buffer.size)
-                while (!isDestroyedFlag.get()) {
-                    socket.receive(packet)
-                    track.write(packet.data, packet.offset, packet.length)
-                }
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    // =========================================================================
-    // VIEWER: DISCOVERY, CONTROL, H.264 / H.265 / JPEG DECODER
-    // =========================================================================
-
-    private fun startViewerDiscoveryAndConnect() {
-        ioExecutor.execute {
-            try {
-                val socket = DatagramSocket(DISCOVERY_PORT)
-                discoverySocket = socket
-                val buffer = ByteArray(256)
-                val packet = DatagramPacket(buffer, buffer.size)
-                while (!isDestroyedFlag.get()) {
-                    socket.receive(packet)
-                    val msg = String(packet.data, packet.offset, packet.length).trim()
-                    if (msg == DISCOVERY_MSG) {
-                        val addr = packet.address
-                        if (senderAddress == null || senderAddress != addr) {
-                            senderAddress = addr
-                            connectViewerControl(addr)
-                            connectViewerVideo(addr)
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            }
+        stopKeepAliveService()
+        mainHandler.post {
+            updateSenderButtonUi(false)
         }
     }
 
@@ -1403,12 +1354,27 @@ class MainActivity : Activity() {
                                     }
                                 }
                                 3 -> {
-                                    if (viewerCodecMode == VideoCodecMode.JPEG) {
-                                        val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
-                                        if (bmp != null) {
-                                            mainHandler.post {
-                                                viewerJpegView.setImageBitmap(bmp)
+                                    if (viewerCodecMode == VideoCodecMode.JPEG && isJpegRendering.compareAndSet(false, true)) {
+                                        try {
+                                            val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
+                                            if (bmp != null) {
+                                                mainHandler.post {
+                                                    try {
+                                                        if (!isDestroyedFlag.get() && viewerCodecMode == VideoCodecMode.JPEG) {
+                                                            viewerJpegView.setImageBitmap(bmp)
+                                                        }
+                                                    } catch (_: Exception) {
+                                                    } finally {
+                                                        isJpegRendering.set(false)
+                                                    }
+                                                }
+                                            } else {
+                                                isJpegRendering.set(false)
                                             }
+                                        } catch (_: Exception) {
+                                            isJpegRendering.set(false)
+                                        } catch (_: OutOfMemoryError) {
+                                            isJpegRendering.set(false)
                                         }
                                     }
                                 }
@@ -1432,167 +1398,63 @@ class MainActivity : Activity() {
 
     private fun configureVideoDecoder(csd: ByteArray) {
         val surface = viewerSurface ?: return
-        releaseVideoDecoder()
-        try {
-            val format = MediaFormat.createVideoFormat(activeViewerMime, 1280, 720).apply {
-                setByteBuffer("csd-0", ByteBuffer.wrap(csd))
+        synchronized(decoderLock) {
+            releaseVideoDecoder()
+            try {
+                val format = MediaFormat.createVideoFormat(activeViewerMime, 1280, 720).apply {
+                    setByteBuffer("csd-0", ByteBuffer.wrap(csd))
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    }
+                }
+                val decoder = MediaCodec.createDecoderByType(activeViewerMime)
+                decoder.configure(format, surface, null, 0)
+                decoder.start()
+                videoDecoder = decoder
+                isDecoderConfigured = true
+            } catch (_: Exception) {
+                isDecoderConfigured = false
             }
-            val decoder = MediaCodec.createDecoderByType(activeViewerMime)
-            decoder.configure(format, surface, null, 0)
-            decoder.start()
-            videoDecoder = decoder
-            isDecoderConfigured = true
-        } catch (_: Exception) {
-            isDecoderConfigured = false
         }
     }
 
     private fun decodeVideoFrame(frame: ByteArray) {
-        val decoder = videoDecoder ?: return
-        if (!isDecoderConfigured) return
-        try {
-            val inputIndex = decoder.dequeueInputBuffer(5000)
-            if (inputIndex >= 0) {
-                val inputBuffer = decoder.getInputBuffer(inputIndex)
-                inputBuffer?.clear()
-                inputBuffer?.put(frame)
-                decoder.queueInputBuffer(inputIndex, 0, frame.size, System.nanoTime() / 1000L, 0)
-            }
+        synchronized(decoderLock) {
+            val decoder = videoDecoder ?: return
+            if (!isDecoderConfigured) return
+            try {
+                // Non-blocking (0 ms) agar tidak menahan antrean frame lama
+                val inputIndex = decoder.dequeueInputBuffer(0)
+                if (inputIndex >= 0) {
+                    val inputBuffer = decoder.getInputBuffer(inputIndex)
+                    inputBuffer?.clear()
+                    inputBuffer?.put(frame)
+                    decoder.queueInputBuffer(inputIndex, 0, frame.size, System.nanoTime() / 1000L, 0)
+                }
 
-            val info = MediaCodec.BufferInfo()
-            var outputIndex = decoder.dequeueOutputBuffer(info, 0)
-            while (outputIndex >= 0) {
-                decoder.releaseOutputBuffer(outputIndex, true)
-                outputIndex = decoder.dequeueOutputBuffer(info, 0)
+                val info = MediaCodec.BufferInfo()
+                var outputIndex = decoder.dequeueOutputBuffer(info, 0)
+                while (outputIndex >= 0) {
+                    // Langsung render frame terbaru
+                    decoder.releaseOutputBuffer(outputIndex, true)
+                    outputIndex = decoder.dequeueOutputBuffer(info, 0)
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
     }
 
     private fun releaseVideoDecoder() {
-        isDecoderConfigured = false
-        try {
-            videoDecoder?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            videoDecoder?.release()
-        } catch (_: Exception) {
-        }
-        videoDecoder = null
-    }
-
-    // =========================================================================
-    // VIEWER: AUDIO (TOGGLE MIC WITH AUTO-MUTE SPEAKER & ECHO CANCELLER)
-    // =========================================================================
-
-    private fun startViewerMic() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestNeededPermissions()
-            return
-        }
-        if (isViewerMicActive.get()) return
-        isViewerMicActive.set(true)
-        updateMicButtonUi(true)
-
-        ioExecutor.execute {
+        synchronized(decoderLock) {
+            isDecoderConfigured = false
+            val dec = videoDecoder
+            videoDecoder = null
             try {
-                val minBuf = AudioRecord.getMinBufferSize(
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                )
-                val recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBuf, 4096)
-                )
-                viewerAudioRecord = recorder
-                attachViewerAudioFx(recorder.audioSessionId)
-
-                val buffer = ByteArray(1400)
-                DatagramSocket().use { socket ->
-                    recorder.startRecording()
-                    while (isViewerMicActive.get() && !isDestroyedFlag.get()) {
-                        val read = recorder.read(buffer, 0, buffer.size)
-                        val target = senderAddress
-                        if (read > 0 && target != null) {
-                            socket.send(DatagramPacket(buffer, read, target, VIEWER_AUDIO_PORT))
-                        }
-                    }
-                }
+                dec?.stop()
             } catch (_: Exception) {
-            } finally {
-                isViewerMicActive.set(false)
-                releaseViewerAudioFx()
-                try {
-                    viewerAudioRecord?.stop()
-                    viewerAudioRecord?.release()
-                } catch (_: Exception) {
-                }
-                viewerAudioRecord = null
-                mainHandler.post { updateMicButtonUi(false) }
             }
-        }
-    }
-
-    private fun stopViewerMic() {
-        isViewerMicActive.set(false)
-        updateMicButtonUi(false)
-    }
-
-    private fun attachViewerAudioFx(sessionId: Int) {
-        releaseViewerAudioFx()
-        try {
-            if (AcousticEchoCanceler.isAvailable()) {
-                viewerEchoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
-                    enabled = true
-                }
-            }
-        } catch (_: Exception) {
-        }
-        try {
-            if (NoiseSuppressor.isAvailable()) {
-                viewerNoiseSuppressor = NoiseSuppressor.create(sessionId)?.apply {
-                    enabled = true
-                }
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun releaseViewerAudioFx() {
-        try {
-            viewerEchoCanceler?.release()
-        } catch (_: Exception) {
-        }
-        viewerEchoCanceler = null
-        try {
-            viewerNoiseSuppressor?.release()
-        } catch (_: Exception) {
-        }
-        viewerNoiseSuppressor = null
-    }
-
-    private fun startViewerAudioReceiver() {
-        ioExecutor.execute {
             try {
-                val socket = DatagramSocket(SENDER_AUDIO_PORT)
-                viewerAudioReceiveSocket = socket
-                val track = createPcmAudioTrack()
-                viewerAudioTrack = track
-                track.play()
-
-                val buffer = ByteArray(2048)
-                val packet = DatagramPacket(buffer, buffer.size)
-                while (!isDestroyedFlag.get()) {
-                    socket.receive(packet)
-                    if (!isViewerMicActive.get()) {
-                        track.write(packet.data, packet.offset, packet.length)
-                    }
-                }
+                dec?.release()
             } catch (_: Exception) {
             }
         }
