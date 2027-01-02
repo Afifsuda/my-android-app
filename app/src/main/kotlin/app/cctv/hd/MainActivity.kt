@@ -119,7 +119,6 @@ class MainActivity : Activity() {
 
     @Volatile private var viewerCodecMode: VideoCodecMode = VideoCodecMode.AVC
     @Volatile private var senderCodecMode: VideoCodecMode = VideoCodecMode.AVC
-    @Volatile private var remoteRotationDeg: Int = 0
     // UI Root & Screens
     private lateinit var rootContainer: FrameLayout
     private lateinit var viewerScreen: FrameLayout
@@ -148,7 +147,6 @@ class MainActivity : Activity() {
     @Volatile private var senderAddress: InetAddress? = null
     @Volatile private var viewerAddress: InetAddress? = null
     @Volatile private var controlWriter: BufferedWriter? = null
-    @Volatile private var senderControlWriter: BufferedWriter? = null
     @Volatile private var discoverySocket: DatagramSocket? = null
     @Volatile private var controlServerSocket: ServerSocket? = null
     @Volatile private var videoServerSocket: ServerSocket? = null
@@ -244,9 +242,6 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         enableImmersiveFullscreen()
-        if (currentMode == ScreenMode.SCREEN_SENDER) {
-            sendSenderRotation()
-        }
         if (::viewerVideoView.isInitialized) {
             viewerVideoView.requestLayout()
         }
@@ -886,12 +881,6 @@ class MainActivity : Activity() {
                 while (!isDestroyedFlag.get()) {
                     val client = server.accept()
                     viewerAddress = client.inetAddress
-                    try {
-                        senderControlWriter = BufferedWriter(OutputStreamWriter(client.getOutputStream()))
-                    } catch (_: Exception) {
-                        senderControlWriter = null
-                    }
-                    sendSenderRotation()
                     ioExecutor.execute { handleControlClient(client) }
                 }
             } catch (_: Exception) {
@@ -991,34 +980,9 @@ class MainActivity : Activity() {
             try {
                 val socket = Socket(address, CONTROL_PORT)
                 controlWriter = BufferedWriter(OutputStreamWriter(socket.getOutputStream()))
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-                while (!isDestroyedFlag.get() && !socket.isClosed) {
-                    val line = reader.readLine() ?: break
-                    if (line.startsWith("ROT:")) {
-                        val deg = line.removePrefix("ROT:").toIntOrNull() ?: 0
-                        applyRemoteRotation(deg)
-                    }
-                }
             } catch (_: Exception) {
                 controlWriter = null
             }
-        }
-    }
-
-    private fun applyRemoteRotation(senderDeg: Int) {
-        remoteRotationDeg = senderDeg
-        val viewRotation = when (senderDeg) {
-            0 -> 90f     // Portrait normal
-            90 -> 0f     // Landscape normal
-            180 -> 270f  // Portrait terbalik
-            270 -> 180f  // Landscape terbalik
-            else -> 0f
-        }
-        mainHandler.post {
-            viewerVideoView.rotation = viewRotation
-            viewerJpegView.rotation = viewRotation
-            viewerVideoView.requestLayout()
-            viewerJpegView.requestLayout()
         }
     }
 
